@@ -85,6 +85,11 @@ jobs:
             echo "SKIP=false" >> "$GITHUB_ENV"
           fi
 
+      # 外部に依存しないので、JDK/SDK の準備や Play への問い合わせより先に回して早く落とす。
+      - name: Run unit tests
+        if: env.SKIP != 'true'
+        run: python3 -m unittest discover -s scripts -p "test_*.py" -v
+
       - name: Set up JDK 17
         if: env.SKIP != 'true'
         uses: actions/setup-java@v4
@@ -167,6 +172,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Verify patch still applies (dry-run)
+        id: verify
         if: env.SKIP != 'true'
         run: |
           set -o pipefail
@@ -185,7 +191,8 @@ jobs:
           echo "patch dry-run OK: ${{ steps.check.outputs.vn }} にパッチ適用可能"
 
       - name: Upload patch check log (on failure)
-        if: failure()
+        # パッチ検査そのものが落ちたときだけ(単体テスト失敗時はログが存在しない)。
+        if: failure() && steps.verify.outcome == 'failure'
         uses: actions/upload-artifact@v4
         with:
           name: patch_check_log

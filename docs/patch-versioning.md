@@ -166,9 +166,15 @@ patch_smali.py  → PatchInfo.smali の VERSION フィールドを上書き
 | [`patch.yml`](../.github/workflows/patch.yml) | `release` | 公式更新を検知して本番 `.apk` をビルドし `v{公式版}-{N}` で Release。公式ミラー `v{公式版}-0` も作る |
 | [`dev-prerelease.yml`](../.github/workflows/dev-prerelease.yml) | `dev` | dev のパッチを手動でプレリリース（bump あり or `force=true` 時のみビルド） |
 | [`release.yml`](../.github/workflows/release.yml) | — | main push 時に版算出 → CHANGELOG → `patch-v*` タグ → APK を `v{公式版}-{N}` で Release |
+| [`test.yml`](../.github/workflows/test.yml) | — | dev/main 向け PR と push で `scripts/test_*.py`（単体テスト）を実行。結果を表示するだけでマージは止めない |
+
+> 上の 3 つのビルド系ワークフローも、APK を作る前に同じ単体テストを実行し、落ちたらそこで止まる
+> （`patch.yml` は公式ミラーの公開後、`dev-prerelease.yml` は bump 判定の直後）。
 
 `release.yml` の動作：
 
+0. 単体テスト（`scripts/test_*.py`）を実行。落ちたらタグも Release も作らない。
+   `attach_tag` 指定の再ビルドでは、このテストは飛ばし、`build_apk` がそのタグのコードでテストする。
 1. `version.py --number-only --print-bumped` で次版と増分有無を取得。
 2. 増分が無い（`feat`/`fix` 等が前回タグ以降に無い）か、同バージョンのタグが既存ならスキップ。
 3. git-cliff で `CHANGELOG.md` を生成。
@@ -181,7 +187,8 @@ patch_smali.py  → PatchInfo.smali の VERSION フィールドを上書き
 > `workflow_dispatch` で既存の `patch-vX.Y.Z` タグを指定すれば、そのタグのコードで再ビルドもできる。
 > `docs:`/`ci:`/`chore:` のみのコミットは `bumped==0` になり、このジョブもスキップされる。
 
-> **重要**: いずれのワークフローも checkout は `fetch-depth: 0` + `fetch-tags`。
+> **重要**: 版を算出するワークフロー（`patch.yml` / `dev-prerelease.yml` / `release.yml`）の checkout は `fetch-depth: 0` + `fetch-tags`。
+> （`test.yml` は版を算出せず、テストも git をスタブ化しているので浅い checkout でよい）
 > 版算出に全履歴とタグが必要なため（shallow clone だと `0.0.0` になる）。
 
 ---

@@ -48,6 +48,12 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      # 単体テストが落ちるコードにはタグも Release も作らない(build_apk は needs で止まる)。
+      # attach_tag 指定の再ビルドは別のコードをビルドするので、build_apk 側でそのタグをテストする。
+      - name: Run unit tests
+        if: github.event_name != 'workflow_dispatch' || inputs.attach_tag == ''
+        run: python3 -m unittest discover -s scripts -p "test_*.py" -v
+
       - name: Compute next patch version
         id: ver
         run: |
@@ -105,6 +111,19 @@ jobs:
           ref: ${{ inputs.attach_tag || 'main' }}
           fetch-depth: 0
           fetch-tags: true
+
+      # attach_tag の再ビルドでは、実際にビルドするタグのコードでテストする。
+      # テスト導入前のタグには test_*.py が無いので、その場合は飛ばす。
+      - name: Run unit tests (attach_tag)
+        if: github.event_name == 'workflow_dispatch' && inputs.attach_tag != ''
+        env:
+          ATTACH_TAG: ${{ inputs.attach_tag }}
+        run: |
+          if ls scripts/test_*.py >/dev/null 2>&1; then
+            python3 -m unittest discover -s scripts -p "test_*.py" -v
+          else
+            echo "::notice::$ATTACH_TAG には単体テストが無いためスキップ"
+          fi
 
       - name: Resolve target tag/version
         id: target
