@@ -1,0 +1,22 @@
+name: unit tests
+
+# scripts/test_*.py (パッチ適用ロジック・バージョン算出の単体テスト) を実行する。
+# どれも標準 unittest のみで、公式 APK や署名鍵は不要なので PR ごとに回せる。
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unittest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s scripts -p "test_*.py" -v

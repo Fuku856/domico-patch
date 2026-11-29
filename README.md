@@ -88,6 +88,7 @@ scripts/
   patch.yml          # 公式更新検知→Google Play(ja)取得→dexパッチ→再署名→Release v{公式版}-{N}(.apk添付)
   release.yml        # main push 時にパッチ版確定→CHANGELOG→patch-v* タグ→Release v{公式版}-{N}(.apk添付)
   dev-prerelease.yml # 手動実行・プレリリース作成（dev テスト用）
+  test.yml           # dev/main 向け PR と push で scripts/test_*.py（単体テスト）を実行
 docs/               # 調査/差分/手順
 ```
 
