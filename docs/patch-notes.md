@@ -286,7 +286,7 @@
     - 下部ナビ選択色 (`getColorBottomBar`): ライト表示での極高明度色 (`L* > 86`) は `L*=78` へ抑え、ダーク表示での極暗色 (`L* < 25`) は `L*=38` へ持ち上げて視認性を確保。
     - 画面全体の淡い背景色 (`getBackgroundColor`): 明度フロア補正のうえ白 `#FFFFFF` に 7% ブレンドした極薄パステル色を生成。
     - チャット吹き出し (`getBgMessageChat` / `getColorMessageChat`): 白と 38% ブレンドした吹き出し色と輝度に応じた黒/白文字。
-    - キャンセルボタン (`buttonCancel` / `buttonCancelLabelColor`): 色相が赤〜マゼンタ帯または青〜紫帯のときは赤枠との干渉を避けグレー塗り＋濃紺文字に切替。
+    - キャンセルボタン (`buttonCancel` / `buttonCancelLabelColor`): 選んだ色によらず赤枠 (`bg_button_red`) ＋赤文字 `#FC3232` で固定。公式 Pink/Blue のようなグレー化は行わない。
     - PNG アイコン系 (`buttonFavoriteBg` / `getIconEditTemplate` / `getIconRemoveTemplate`): CIE Lab 色差が最小の公式プリセット ID (`0..3`) へリマップ。
   - お知らせタブ (`NoticeFragment.init`): カスタム有効時に `StateListDrawable`（選択時＝カスタム色、非選択時＝白）とタブ文字色を適用。
 - **カラーピッカー UI (`PatchColorPickerDialog` / `PatchColorPickerView`)**:

@@ -72,7 +72,6 @@ public final class PatchThemeColor {
     private static WeakReference<Activity> sTopActivity;
 
     private static int sDrawableCancelRed;
-    private static int sDrawableCancelGrey;
     private static boolean sDrawableResolved;
 
     private PatchThemeColor() {
@@ -149,14 +148,17 @@ public final class PatchThemeColor {
         return onPrimaryColor(primaryColor());
     }
 
+    /**
+     * 食事キャンセルボタンは、選んだ色によらず赤で固定する。公式の Pink/Blue はグレーだが、
+     * 任意色で色相ごとに切り替えると、利用者からは赤が勝手に消えたように見えるため。
+     */
     public static int buttonCancel(Context ctx) {
-        resolveCancelDrawables();
-        boolean grey = useGreyCancel(primaryColor());
-        return grey ? sDrawableCancelGrey : sDrawableCancelRed;
+        resolveCancelDrawable();
+        return sDrawableCancelRed;
     }
 
     public static int buttonCancelLabelColor(Context ctx) {
-        return useGreyCancel(primaryColor()) ? COLOR_DARK : COLOR_RED_CANCEL;
+        return COLOR_RED_CANCEL;
     }
 
     public static ColorStateList getBgMessageChat(Context ctx) {
@@ -231,23 +233,6 @@ public final class PatchThemeColor {
     public static int chatTextColor(int primary) {
         int bubble = chatBubbleColor(primary);
         return relativeLuminance(bubble) > 0.30 ? COLOR_BLACK : COLOR_WHITE;
-    }
-
-    /**
-     * 隣り合うプライマリボタンと赤枠キャンセルボタンの色干渉を避ける判定。
-     * 公式と同様に、赤〜ピンク〜マゼンタ系および青〜紫系ではグレー塗りキャンセルボタンを使う。
-     */
-    public static boolean useGreyCancel(int primary) {
-        float[] hsv = new float[3];
-        Color.colorToHSV(0xFF000000 | primary, hsv);
-        float h = hsv[0];
-        float s = hsv[1];
-        if (s < 0.22f) {
-            return false;
-        }
-        boolean reddish = (h <= 28.0f || h >= 315.0f);
-        boolean bluish = (h >= 200.0f && h <= 285.0f && s >= 0.35f);
-        return reddish || bluish;
     }
 
     /** CIE Lab 空間でのユークリッド距離が最小の公式プリセット ID (0..3) を返す。 */
@@ -444,7 +429,7 @@ public final class PatchThemeColor {
 
     // ---- 内部ユーティリティ -----------------------------------------------------
 
-    private static synchronized void resolveCancelDrawables() {
+    private static synchronized void resolveCancelDrawable() {
         if (sDrawableResolved) {
             return;
         }
@@ -452,7 +437,6 @@ public final class PatchThemeColor {
         try {
             Class<?> r = Class.forName("vn.com.bravesoft.androidapp.R$drawable");
             sDrawableCancelRed = r.getField("bg_button_red").getInt(null);
-            sDrawableCancelGrey = r.getField("bg_button_check_in_grey").getInt(null);
         } catch (Throwable t) {
             Log.w(TAG, "PatchThemeColor: R$drawable lookup failed", t);
         }
