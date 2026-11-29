@@ -139,3 +139,5 @@
 - **インストール**: `adb install-multiple --no-incremental -r <全apk>` で成功。SAI は `.apks` 拡張子を弾くため、使うなら個別 apk。Shizuku 対応インストーラでも可。
 - **配布形式を単一 `.apk` に変更**: Obtainium が `.apks` を拾わないため、Release 添付物は APKEditor で
   全スプリットをマージした単一 `.apk` にした（[build.py](../scripts/build.py)）。
+  - 追記: 現在の Obtainium（main ブランチのソース）は `.apks` もインストール対象にする。
+    公式ミラーを拾わせないため、添付名は `.apks.zip` にしている。

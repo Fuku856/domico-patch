@@ -198,12 +198,14 @@ jobs:
         if: steps.check.outputs.new_official == 'true' || inputs.force
         run: |
           # 公式スプリットを未加工(公式署名のまま)で 1 つの .apks に同梱する。
+          # 末尾の .zip は Obtainium に拾わせないため(.apks はインストール対象になるが
+          # .zip は既定で対象外)。中身は .apks のままで、手動で使うときは .zip を外す。
           # 再署名/zipalign/パッチは一切しない。出力先は build.py が掃除する work/out とは分離。
           # 旧版の残骸が混ざらないよう出力先は毎回作り直す。
           rm -rf work/official && mkdir -p work/official
           python3 scripts/bundle_official.py \
             --input download \
-            --out work/official/domico-${{ steps.check.outputs.vn }}-official.apks \
+            --out work/official/domico-${{ steps.check.outputs.vn }}-official.apks.zip \
             --app-version "${{ steps.check.outputs.vn }}"
 
       - name: Publish official mirror Release
@@ -217,7 +219,7 @@ jobs:
           #   公式署名の未パッチ版を掴まないようにする。パッチが当たらない新公式版でも同様。
           gh release delete "${{ steps.check.outputs.official_tag }}" --yes 2>/dev/null || true
           gh release create "${{ steps.check.outputs.official_tag }}" \
-            work/official/domico-${{ steps.check.outputs.vn }}-official.apks \
+            work/official/domico-${{ steps.check.outputs.vn }}-official.apks.zip \
             --title "[Official] Domico v${{ steps.check.outputs.vn }}" \
             --notes "Base Version: ${{ steps.check.outputs.vn }} (versionCode ${{ steps.check.outputs.vc }})" \
             --prerelease

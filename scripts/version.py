@@ -17,8 +17,11 @@ APK を配る GitHub リリース(v{ベース版}-{N})は「公式 Domico の版
       セムバーの番号は「そのリリースが含む変更の最大の重さ」を表すので、feat が
       何本入っていてもリリースとしては minor 1 回(0.5.3 -> 0.6.0)。コミット本数
       では刻まない。
-  - dev プレリリース: 同じ次版に対して `-dev.{N}` の連番を振る(N は既存の
-      `patch-v{X.Y.Z}-dev.*` タグの最大 + 1、無ければ 1)。
+  - dev プレリリース: 同じ次版に対して `-dev.{N}` の連番を振る(N は既存の dev タグの
+      最大 + 1、無ければ 1)。Release タグは `v{ベース版}-{ビルド番号}-dev.{N}`。
+      Obtainium はタグ中の最初の `X.Y.Z` をインストール済み versionName と比べるため、
+      先頭をベース版にしないとダウングレード扱いで更新が隠れる。旧形式
+      `patch-v{X.Y.Z}-dev.{N}` のタグも連番の対象に含める。
         0.6.0-dev.1 < 0.6.0-dev.2 < 0.6.0
       とセムバーのプレリリース順序が保たれ、本リリースは必ず 0.6.0 に収束する。
       「dev ビルドごとに別タグを残す」要件は版番号ではなくこの連番が担う。
@@ -39,6 +42,9 @@ CLI:
   python scripts/version.py --app-version 1.5.4      -> ` / base v1.5.4` を付与
   python scripts/version.py --number-only            -> `X.Y.Z` のみ(タグ/CHANGELOG 用)
   python scripts/version.py --dev-seq                -> dev プレリリース連番 N のみ
+  python scripts/version.py --dev-tag --app-version 1.5.4
+                                                     -> 次の dev Release タグ
+  python scripts/version.py --prev-dev-tag           -> 直前の dev タグ(無ければ空行)
   python scripts/version.py --build-number [X.Y.Z]   -> Release タグ用ビルド番号 N のみ
                                                         (省略時は次版)
 """
@@ -52,8 +58,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 TAG_PREFIX = "patch-v"
 _TAG_RE = re.compile(r"^patch-v(\d+)\.(\d+)\.(\d+)$")
-# dev プレリリースタグ。`.N` 無しは旧形式(`patch-v0.6.0-dev`)で、連番 0 とみなす。
+# dev プレリリースの旧形式タグ。`.N` 無し(`patch-v0.6.0-dev`)は連番 0 とみなす。
 _DEV_TAG_RE = re.compile(r"^patch-v(\d+)\.(\d+)\.(\d+)-dev(?:\.(\d+))?$")
+# dev プレリリースの Release タグ `v{ベース版}-{ビルド番号}-dev.{N}`。
+_DEV_RELEASE_TAG_RE = re.compile(r"^v\d+(?:\.\d+)*-(\d+)-dev\.(\d+)$")
 # Conventional Commits ヘッダ: `type(scope)!: subject`
 _HEADER_RE = re.compile(r"^(?P<type>[a-zA-Z]+)(?:\([^)]*\))?(?P<bang>!)?:")
 
@@ -167,24 +175,42 @@ def next_version():
     }
 
 
-def dev_seq(version):
-    """version に対する次の dev プレリリース連番 N を返す(既存タグの最大 + 1)。
+def dev_tags(version):
+    """version の dev プレリリースタグを {連番: タグ名} で返す(新旧両形式)。
 
-    `patch-v{X.Y.Z}-dev.{N}` タグを走査するだけなので、CI では checkout 時に
-    `fetch-tags: true` が必要。旧形式の `patch-v{X.Y.Z}-dev`(連番なし)は 0 と
-    みなすため、混在していても次は 1 以上になる。
+    タグを走査するだけなので、CI では checkout 時に `fetch-tags: true` が必要。
+    新形式はベース版が違っても、ビルド番号が同じなら同じパッチ版とみなす。
+    旧形式の `patch-v{X.Y.Z}-dev`(連番なし)は 0 とみなす。
     """
-    out = _git(["tag", "--list", f"{TAG_PREFIX}{vstr(version)}-dev*"], default="") or ""
-    best = 0
+    num = build_number(version)
+    out = _git(["tag", "--list", f"{TAG_PREFIX}{vstr(version)}-dev*",
+                f"v*-{num}-dev.*"], default="") or ""
+    found = {}
     for line in out.splitlines():
-        m = _DEV_TAG_RE.match(line.strip())
-        if not m:
-            continue
-        if (int(m.group(1)), int(m.group(2)), int(m.group(3))) != tuple(version):
-            continue
-        n = int(m.group(4)) if m.group(4) else 0
-        best = max(best, n)
-    return best + 1
+        tag = line.strip()
+        old = _DEV_TAG_RE.match(tag)
+        if old and tuple(int(x) for x in old.group(1, 2, 3)) == tuple(version):
+            found[int(old.group(4) or 0)] = tag
+        new = _DEV_RELEASE_TAG_RE.match(tag)
+        if new and int(new.group(1)) == num:
+            found[int(new.group(2))] = tag
+    return found
+
+
+def dev_seq(version):
+    """version に対する次の dev プレリリース連番 N を返す(既存タグの最大 + 1)。"""
+    return max(dev_tags(version), default=0) + 1
+
+
+def prev_dev_tag(version):
+    """version の連番が最大の dev タグ名。無ければ None。"""
+    tags = dev_tags(version)
+    return tags[max(tags)] if tags else None
+
+
+def dev_release_tag(app_version, version):
+    """次に打つ dev プレリリースの Release タグ `v{ベース版}-{ビルド番号}-dev.{N}`。"""
+    return f"v{app_version}-{build_number(version)}-dev.{dev_seq(version)}"
 
 
 def build_number(version):
@@ -246,6 +272,10 @@ def main():
                     help="基準タグから増分があれば 1、無ければ 0 を最後に出力")
     ap.add_argument("--dev-seq", action="store_true",
                     help="次版に対する dev プレリリース連番 N のみ出力")
+    ap.add_argument("--dev-tag", action="store_true",
+                    help="次の dev Release タグのみ出力(--app-version 必須)")
+    ap.add_argument("--prev-dev-tag", action="store_true",
+                    help="次版の直前の dev タグのみ出力(無ければ空行)")
     ap.add_argument("--build-number", nargs="?", const="", metavar="X.Y.Z",
                     help="Release タグ v{ベース版}-{N} 用のビルド番号 N のみ出力(省略時は次版)")
     args = ap.parse_args()
@@ -257,6 +287,17 @@ def main():
 
     if args.dev_seq:
         sys.stdout.write(str(dev_seq(next_version()["version"])) + "\n")
+        return
+
+    if args.dev_tag:
+        if not args.app_version:
+            ap.error("--dev-tag には --app-version が必要")
+        tag = dev_release_tag(args.app_version, next_version()["version"])
+        sys.stdout.write(tag + "\n")
+        return
+
+    if args.prev_dev_tag:
+        sys.stdout.write((prev_dev_tag(next_version()["version"]) or "") + "\n")
         return
 
     if args.number_only:
