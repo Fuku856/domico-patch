@@ -104,6 +104,10 @@ public final class PatchThemeColor {
     /**
      * ダークモードの {@link PatchDarkTint} で反転・無彩色置換から保護すべきカスタム色か。
      * 極端に黒い色 (#000000〜#181818) 以外は、選んだカスタム色をそのまま描画させる。
+     *
+     * <p>ただし白〜ごく薄いグレー (L* &gt; 90 かつ低彩度) は除外する。判定は色値の完全一致なので、
+     * 白をテーマ色に選ぶとアプリ中の白いカード・背景まで「保護色」扱いになり、
+     * ダークモードで画面全体が白いまま残ってしまうため。
      */
     static boolean isProtectedAccentColor(int color) {
         int rgb = color & 0x00FFFFFF;
@@ -113,6 +117,9 @@ public final class PatchThemeColor {
             return false;
         }
         double[] lab = PatchDarkTint.toLab(0xFF000000 | rgb);
+        if (lab[0] > 90.0 && Math.hypot(lab[1], lab[2]) < 6.0) {
+            return false;
+        }
         return lab[0] >= 12.0;
     }
 
@@ -338,6 +345,32 @@ public final class PatchThemeColor {
     }
 
     /**
+     * 表示中のお知らせ画面のタブを、公式 {@code NoticeFragment.init} と同じ手順で
+     * 公式プリセットの見た目へ戻す（カスタム色を解除した直後の即時反映用）。
+     */
+    static void restoreNoticeTabs(Context ctx, NoticePagerLayoutBinding binding) {
+        if (ctx == null || binding == null || binding.tablayout == null) {
+            return;
+        }
+        try {
+            TabLayout tabLayout = binding.tablayout;
+            int bgRes = ThemeUtils.INSTANCE.getBGNoticePager(ctx);
+            int count = tabLayout.getTabCount();
+            for (int i = 0; i < count; i++) {
+                TabLayout.Tab tab = tabLayout.getTabAt(i);
+                if (tab != null && tab.view != null) {
+                    ((View) tab.view).setBackgroundResource(bgRes);
+                }
+            }
+            ColorStateList existing = tabLayout.getTabTextColors();
+            int unselected = existing != null ? existing.getDefaultColor() : 0xFF777777;
+            tabLayout.setTabTextColors(unselected, ThemeUtils.INSTANCE.buttonTextColor(ctx));
+        } catch (Throwable t) {
+            Log.w(TAG, "PatchThemeColor.restoreNoticeTabs failed", t);
+        }
+    }
+
+    /**
      * テーマカラー変更をアプリ全体へ即時反映する（再起動不要）。
      * EventBus 購読中の画面に加え、非購読の可視 Fragment (HomeFragment 等) も更新する。
      */
@@ -393,7 +426,11 @@ public final class PatchThemeColor {
                     bf.setAccessible(true);
                     Object b = bf.get(f);
                     if (b instanceof NoticePagerLayoutBinding) {
-                        applyNoticeTabs((NoticePagerLayoutBinding) b);
+                        if (PatchPrefs.customThemeEnabled) {
+                            applyNoticeTabs((NoticePagerLayoutBinding) b);
+                        } else {
+                            restoreNoticeTabs(f.getContext(), (NoticePagerLayoutBinding) b);
+                        }
                     }
                 }
             } catch (Throwable ignored) {

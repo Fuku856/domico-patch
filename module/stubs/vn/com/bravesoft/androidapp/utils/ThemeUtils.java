@@ -20,4 +20,12 @@ public final class ThemeUtils {
     public final int buttonTextColorV2(Context context, int themeId) {
         return 0;
     }
+
+    public final int buttonTextColor(Context context) {
+        return 0;
+    }
+
+    public final int getBGNoticePager(Context context) {
+        return 0;
+    }
 }

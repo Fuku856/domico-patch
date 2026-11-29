@@ -334,6 +334,12 @@ public final class PatchColorPickerDialog {
         okBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                // IME の「完了」を押さずに確定した場合も、HEX 欄に見えている値を優先する
+                // (3 桁短縮形の展開を含む)。不完全な入力なら直前の有効色のまま。
+                Integer typed = parseHexInput(hexInput.getText());
+                if (typed != null) {
+                    currentColor[0] = typed;
+                }
                 dialog.dismiss();
                 callback.onColorSelected(0xFF000000 | currentColor[0]);
             }
@@ -503,6 +509,30 @@ public final class PatchColorPickerDialog {
     }
 
     /**
+     * HEX 欄の文字列を 0xFFRRGGBB に変換する。6 桁はそのまま、3 桁は "F80" -> "FF8800" と展開。
+     * それ以外 (入力途中など) は null。
+     */
+    static Integer parseHexInput(CharSequence text) {
+        if (text == null) {
+            return null;
+        }
+        String raw = text.toString().trim();
+        if (raw.length() == 3) {
+            raw = "" + raw.charAt(0) + raw.charAt(0)
+                    + raw.charAt(1) + raw.charAt(1)
+                    + raw.charAt(2) + raw.charAt(2);
+        }
+        if (raw.length() != 6) {
+            return null;
+        }
+        try {
+            return 0xFF000000 | Integer.parseInt(raw, 16);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /**
      * 16進文字 (0-9, A-F) のみを受け入れ、"#FF5500" のようなペースト時は先頭 "#" や空白を
      * 自動除去して最大6文字に収める InputFilter。
      */
@@ -514,10 +544,16 @@ public final class PatchColorPickerDialog {
         public CharSequence filter(CharSequence source, int start, int end,
                 Spanned dest, int dstart, int dend) {
             StringBuilder cleaned = new StringBuilder();
+            boolean changed = false;
             for (int i = start; i < end; i++) {
                 char c = source.charAt(i);
-                if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+                if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F')) {
+                    cleaned.append(c);
+                } else if (c >= 'a' && c <= 'f') {
                     cleaned.append(Character.toUpperCase(c));
+                    changed = true;
+                } else {
+                    changed = true;
                 }
             }
             int keep = 6 - (dest.length() - (dend - dstart));
@@ -525,7 +561,9 @@ public final class PatchColorPickerDialog {
                 return "";
             }
             if (keep >= cleaned.length()) {
-                return cleaned.toString();
+                // 手を加えていない入力は null (= そのまま受け入れ) を返す。毎回新しい文字列を
+                // 返すと IME の変換中 (composing) スパンが失われ、文字が二重入力される端末がある。
+                return changed ? cleaned.toString() : null;
             }
             return cleaned.subSequence(0, keep).toString();
         }
