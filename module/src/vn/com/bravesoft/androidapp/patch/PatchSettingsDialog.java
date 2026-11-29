@@ -295,6 +295,10 @@ public final class PatchSettingsDialog {
                 "強制アップデートをスキップ",
                 forceUpdateDesc,
                 PatchPrefs.KEY_FORCE_UPDATE);
+        addRow(ctx, content,
+                "起動時間の短縮",
+                "起動画面で更新確認後に入る固定 1 秒の待機を省き、起動を速くします。（通信待ちは短縮されません）",
+                PatchPrefs.KEY_SPLASH_NO_WAIT);
         addDarkModeRow(ctx, content);
         addThemeColorRow(ctx, content, header, back, title);
         LinearLayout checkinRow = addRow(ctx, content,

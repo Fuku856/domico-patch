@@ -299,6 +299,30 @@
   - 変更時は `EventBus` の `ChangeColorEvent` 送出に加え、前面 Activity の可視 Fragment ツリーにある `onChangeColorEvent()`（`HomeFragment` 等）も呼び出して全画面を再起動なしで更新。
   - `PatchDarkTint` はカスタムプライマリ色・チャット吹き出し色を `K_ACCENT` として保護し、低彩度やパステル色でも黒潰れ・反転を防ぐ。
 
+## 10. 起動時間の短縮（既定 ON）
+- 対象: `ui/SplashFragment.smali`（`smali_classes4`）、新規 `module/src/.../patch/PatchSplash.java`。
+  設定は `PatchPrefs.splashNoWait`（キー `splash_no_wait`、**既定 true**）。
+- **公式の挙動**: `SplashFragment` は `onStart` で EventBus に登録し、`MainActivity` が更新確認の応答後に投げる
+  `CheckUpdateEvent` / `PassUpdateEvent` を `onPassCheckUpdateEvent` / `onPassUpdateEvent` で受けると、
+  `handler.postDelayed(runnable, 1000L)` で `processUI()`（ログイン済みならトークン更新→`checkPushMessage`→ホーム、
+  未ログインならログイン/イントロ）を予約する。`onStop` では `removeCallbacks(runnable)` で取り消す。
+- **注入箇所**: `SplashFragment` 内の `Handler.postDelayed(Runnable, J)` 呼び出しのうち、Runnable 引数が
+  `->runnable:Ljava/lang/Runnable;` の `iget-object` から来ているもの（現行 2 か所）の直前で遅延値だけを差し替える。
+  元の呼び出しが使っていた wide レジスタ対をそのまま使う（range 形式の呼び出しなら `/range` で組む）。
+
+```smali
+    const-wide/16 v1, 0x3e8
+    # domico-patch: splash fixed-wait skip (gated)
+    invoke-static {v1, v2}, Lvn/com/bravesoft/androidapp/patch/PatchSplash;->delay(J)J
+    move-result-wide v1
+    invoke-virtual {p1, v0, v1, v2}, Landroid/os/Handler;->postDelayed(Ljava/lang/Runnable;J)Z
+```
+
+- **なぜ遅延値だけか**: イベント受信 → `postDelayed` という遷移トリガーを残すことで、`onStop` の取り消し、
+  復帰時の `PassUpdateEvent` 経路、`checkPushMessage` による通知起動がすべて公式のまま動く。
+  `PatchSplash.delay` は公式値を引数で受け、OFF 時はそのまま返すので公式が値を変えても追従する。
+- アンカーが 1 件も見つからなければ FAIL、2 件以外なら件数をログに出す。
+
 ## ビルド方式: dex 差し替え（apktool 全体リビルドは使わない）
 apktool で `resources.arsc` / `AndroidManifest.xml` を再エンコードすると、一部端末（Xiaomi/HyperOS 等）が `INSTALL_FAILED_USER_RESTRICTED: Invalid apk` で弾く。そこで **外科的 dex 差し替え** に変更した。
 

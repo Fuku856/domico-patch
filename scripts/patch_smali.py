@@ -60,6 +60,7 @@ REL_MAINACTIVITY = os.path.join("vn", "com", "bravesoft", "androidapp", "MainAct
 REL_THEMEUTILS = os.path.join("vn", "com", "bravesoft", "androidapp", "utils", "ThemeUtils.smali")
 REL_CHANGECOLORDIALOG = os.path.join("vn", "com", "bravesoft", "androidapp", "ui", "ChangeColorDialog.smali")
 REL_NOTICE = os.path.join("vn", "com", "bravesoft", "androidapp", "ui", "NoticeFragment.smali")
+REL_SPLASH = os.path.join("vn", "com", "bravesoft", "androidapp", "ui", "SplashFragment.smali")
 
 # マーカー(冪等判定)
 M_TOAST = "# domico-patch: gated login-toast click-through"
@@ -77,6 +78,7 @@ M_FORCEUPDATE = "# domico-patch: skip force-update dialog (gated)"
 M_THEMEUTILS = "# domico-patch: custom theme color"
 M_CHANGEDIALOG = "# domico-patch: custom color swatch & hook in ChangeColorDialog"
 M_THEMENOTICE = "# domico-patch: custom theme color on notice tabs"
+M_SPLASH = "# domico-patch: splash fixed-wait skip (gated)"
 
 
 def log(m):
@@ -1063,6 +1065,104 @@ def patch_noticefragment_theme(base_dir, check_only):
     return True, True, "injected PatchThemeColor.applyNoticeTabs into NoticeFragment"
 
 
+# ---- patch 16: SplashFragment fixed-wait skip ------------------------------
+
+# SplashFragment の更新確認イベント購読メソッド(onPassCheckUpdateEvent /
+# onPassUpdateEvent)は handler.postDelayed(runnable, 1000L) で processUI を
+# 予約する。遷移トリガーは残したまま、遅延値だけを PatchSplash.delay(J)J で
+# 差し替える。J 引数は 2 レジスタを占めるので、非 range 形式では
+# {handler, runnable, lo, hi}、range 形式では {vA .. vA+3} の 4 本になる。
+POSTDELAYED_SIG = "Landroid/os/Handler;->postDelayed(Ljava/lang/Runnable;J)Z"
+POSTDELAYED_RE = re.compile(
+    r"^(\s*)invoke-virtual\s*\{([vp]\d+),\s*([vp]\d+),\s*([vp]\d+),\s*([vp]\d+)\}\,\s*"
+    + re.escape(POSTDELAYED_SIG)
+    + r"\s*$"
+)
+POSTDELAYED_RANGE_RE = re.compile(
+    r"^(\s*)invoke-virtual/range\s*\{([vp])(\d+)\s*\.\.\s*([vp])(\d+)\}\,\s*"
+    + re.escape(POSTDELAYED_SIG)
+    + r"\s*$"
+)
+SPLASH_RUNNABLE_FIELD = "->runnable:Ljava/lang/Runnable;"
+PKG_SPLASH = "Lvn/com/bravesoft/androidapp/patch/PatchSplash;"
+
+
+def _parse_postdelayed(line):
+    """postDelayed 呼び出し行なら (indent, runnable_reg, lo, hi, is_range) を返す。"""
+    m = POSTDELAYED_RE.match(line)
+    if m:
+        return m.group(1), m.group(3), m.group(4), m.group(5), False
+    m = POSTDELAYED_RANGE_RE.match(line)
+    if m:
+        kind, first, kind_end, last = m.group(2), int(m.group(3)), m.group(4), int(m.group(5))
+        if kind != kind_end or last - first != 3:
+            return None
+        return m.group(1), f"{kind}{first + 1}", f"{kind}{first + 2}", f"{kind}{first + 3}", True
+    return None
+
+
+def _runnable_source_is_field(lines, method_start, anchor, reg):
+    """anchor より前で reg へ最後に書き込む命令が SplashFragment.runnable の iget-object か。"""
+    for k in range(anchor - 1, method_start, -1):
+        m = INSN_RE.match(lines[k])
+        if not m:
+            continue
+        opcode, dest = m.group(1), m.group(2)
+        if dest != reg or opcode.startswith(NON_DEST_OPCODE_PREFIXES):
+            continue
+        return opcode == "iget-object" and SPLASH_RUNNABLE_FIELD in lines[k]
+    return False
+
+
+def patch_splash(base_dir, check_only):
+    _root, path = find_smali_dir(base_dir, REL_SPLASH)
+    if not path:
+        return False, False, "SplashFragment.smali not found"
+    lines = read_lines(path)
+    if M_SPLASH in "".join(lines):
+        return True, False, "already patched - skipped"
+
+    anchors = []  # (line_idx, indent, lo, hi, is_range)
+    method_start = None
+    for k, ln in enumerate(lines):
+        if ln.startswith(".method"):
+            method_start = k
+            continue
+        if ln.startswith(".end method"):
+            method_start = None
+            continue
+        if method_start is None:
+            continue
+        parsed = _parse_postdelayed(ln)
+        if not parsed:
+            continue
+        indent, runnable_reg, lo, hi, is_range = parsed
+        if _runnable_source_is_field(lines, method_start, k, runnable_reg):
+            anchors.append((k, indent, lo, hi, is_range))
+
+    if not anchors:
+        return False, False, "anchor handler.postDelayed(runnable, J) not found in SplashFragment"
+    note = "" if len(anchors) == 2 else f" (expected 2, found {len(anchors)})"
+    if check_only:
+        return True, False, f"would gate {len(anchors)} splash postDelayed call(s){note} [dry-run]"
+
+    # 末尾側から挿入してインデックスを保つ。冪等判定用マーカーは最初の呼び出しに付ける。
+    for idx in range(len(anchors) - 1, -1, -1):
+        k, indent, lo, hi, is_range = anchors[idx]
+        marker = M_SPLASH if idx == 0 else f"{M_SPLASH} ({idx})"
+        # 元の呼び出しが使っていたレジスタ対をそのまま使う。非 range 形式の
+        # 元呼び出しが組めている以上 v15 以下なので、同じ形式で必ず組める。
+        args = f"{{{lo} .. {hi}}}" if is_range else f"{{{lo}, {hi}}}"
+        op = "invoke-static/range" if is_range else "invoke-static"
+        lines[k:k] = [
+            f"{indent}{marker}\n",
+            f"{indent}{op} {args}, {PKG_SPLASH}->delay(J)J\n",
+            f"{indent}move-result-wide {lo}\n",
+        ]
+    write_lines(path, lines)
+    return True, True, f"gated {len(anchors)} splash postDelayed call(s){note}"
+
+
 # ---- driver ----------------------------------------------------------------
 
 # (名前, 関数, 対象クラスの相対 smali パス)。
@@ -1085,6 +1185,7 @@ PATCHES = [
     ("theme-utils", patch_themeutils, REL_THEMEUTILS),
     ("theme-dialog", patch_changecolordialog, REL_CHANGECOLORDIALOG),
     ("theme-notice", patch_noticefragment_theme, REL_NOTICE),
+    ("splash", patch_splash, REL_SPLASH),
 ]
 
 
