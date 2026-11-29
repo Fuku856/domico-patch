@@ -157,8 +157,13 @@ public final class PatchThemeColor {
         return sDrawableCancelRed;
     }
 
+    /**
+     * 赤枠 drawable を解決できず {@link #buttonCancel} が 0（公式処理へ委譲）を返す場合は、
+     * 文字色も 0 を返して公式処理へ委譲し、背景と文字色の組み合わせを公式どおりに揃える。
+     */
     public static int buttonCancelLabelColor(Context ctx) {
-        return COLOR_RED_CANCEL;
+        resolveCancelDrawable();
+        return sDrawableCancelRed != 0 ? COLOR_RED_CANCEL : 0;
     }
 
     public static ColorStateList getBgMessageChat(Context ctx) {

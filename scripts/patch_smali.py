@@ -844,7 +844,7 @@ THEME_CTX_METHODS = [
     ("buttonTextColor", "I", False),
     ("buttonIconColor", "I", False),
     ("buttonCancel", "I", True),
-    ("buttonCancelLabelColor", "I", False),
+    ("buttonCancelLabelColor", "I", True),
     ("getBgMessageChat", CSL_DESC, False),
     ("getColorMessageChat", "I", False),
 ]
