@@ -115,6 +115,23 @@
 - **方針**: `observeViewModel$lambda$*` のバージョン比較 `if-le` 直後で `PatchForceUpdate.shouldSkip` を呼び、
   ON 時はそのまま公式の通常通過ラベル（`CheckUpdateEvent` / `PassUpdateEvent` 投稿パス）へジャンプさせる。
 
+## 起動画面の固定待機（v1.5.6・issue #47）
+- `SplashFragment` の `@Subscribe onPassCheckUpdateEvent` / `onPassUpdateEvent` がそれぞれ
+  `handler.postDelayed(runnable, 1000L)`（`const-wide/16 vX, 0x3e8`）で `processUI()` を予約する。
+  つまり起動時間は「`v1/settings` の応答待ち」＋「固定 1 秒」＋「（ログイン済みなら）`refreshToken` 応答待ち」。
+- 固定 1 秒には機能上の意味がない（アニメーション等の完了待ちではない）。遅延値だけ 0 にすれば、
+  `onStop` の `removeCallbacks(runnable)` や `PassUpdateEvent` での再予約はそのまま動く。
+- 実測（2026-11-30, OPPO CPH2797, Wi-Fi, ログイン済みコールドスタート各 10 回）:
+  プロセス起動 → ホームのタブ構築（`PatchSettingsEntry.installNav` ログ）まで、
+  パッチ無し **約 1.44 秒**（1422–1520ms）→ 本パッチ ON **約 0.42 秒**（411–509ms）。
+  内訳（通信時間を一時ログで計測）: `GET v1/settings` 約 200ms（`v1.6/users/dormitory-settings` と並行）、
+  その応答直後に `GET v1/users/refresh-token` 開始・約 100ms。待機 0 では両者の間はほぼ 0ms。
+- 同じ端末での動作確認: 通知タップ相当の起動（`am start` に通知と同じ extra）でも待ち 0ms で進み、
+  公式の `checkPushMessage` どおりに振り分けられる（`type=4` → 食事予約タブ、`type=1`（2〜5 以外）→ メッセージタブ）。
+  `dormitory_code` を付けた本物のメッセージ通知そのものでは試していない。設定を OFF にすると約 1.45 秒（パッチ無しと同じ）に戻る。
+- よって settings と refreshToken を並列化しても縮むのは最大で refreshToken 分の約 100ms。
+  強制更新判定より先に遷移しうること・トークンのローテーション（`token_used`）と競合することに見合わないため見送り。
+
 ## 実地知見（Xiaomi POCO F7 Pro / HyperOS）
 - **apktool 全体リビルドは不可**: `resources.arsc` / `AndroidManifest` を再エンコードした base は `INSTALL_FAILED_USER_RESTRICTED: Invalid apk` で弾かれた。無改変で再署名しただけのセットは入るため、原因は再署名でも端末ポリシーでもなく apktool のリソース再構築と判明。→ `classes4.dex` のみ差し替える方式（[patch_apk.py](../scripts/patch_apk.py)）で解決。
 - **日本語**: 文言は base になく `config.ja` スプリット側にある。base の既定は英語。

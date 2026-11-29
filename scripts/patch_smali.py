@@ -19,6 +19,26 @@ Domico 非公式パッチ群の smali 適用スクリプト。
      (タップで設定ダイアログ)。
   7. 下部ナビ長押し導線(MainTabHostFragment.init): 「メニュー」タブ長押しで
      設定ダイアログを開く(PatchSettingsEntry.installNav)。
+  8. 時間外チェックイン(HomeFragment.showUICheckIn): 時間外のボタンを
+     PatchCheckIn.enableOutOfTime で押下可能にし、タップ時に confirmOutOfTime で
+     確認ダイアログを出す(既定オフ)。
+  9. 時間外チェックインの応答差し替え(AppModule.provideRetrofit): OkHttp クライアントへ
+     PatchCheckInBypass のインターセプタを追加する。時間外チェックインが ON のとき、
+     サーバーが E1015 で拒否した送信を端末側で成功応答に差し替えて表示する
+     (サーバーにチェックインは記録されない)。
+  10. 開始時間での自動チェックイン(HomeFragment): 時間外チェックインの子機能(既定オフ)。
+  11. Push ペイロード保存(MyFirebaseMessagingService.onMessageReceived):
+     PatchPushDump.dump を差し込む(push_debug_log が true のときだけ記録)。
+  12. 強制アップデート スキップ(MainActivity.observeViewModel の ForceUpdateDTO 観測ラムダ)。
+  13. テーマカラーの自由選択(ThemeUtils): テーマ色の取得を PatchThemeColor 経由にし、
+     カスタム色に対応させる。
+  14. 同上(ChangeColorDialog): カスタム色の枠を追加し、選択をフックする。
+  15. 同上(NoticeFragment): タブ色を PatchThemeColor.applyNoticeTabs で合わせる。
+  16. 起動時間の短縮(SplashFragment): 更新確認後の handler.postDelayed(runnable, 1000L)
+     の遅延値を PatchSplash.delay で差し替え、PatchPrefs.splashNoWait のとき 0 にする。
+
+番号は本ファイル内の節番号("# ---- patch N")で、README / docs/patch-notes.md の
+見出し番号とは独立している(各文書は機能の並びで番号を振る)。
 
 設計方針(公式更新で再適用しやすくする):
   - 行番号ではなく「クラス + メソッド + 命令パターン」をアンカーにする。
@@ -60,6 +80,7 @@ REL_MAINACTIVITY = os.path.join("vn", "com", "bravesoft", "androidapp", "MainAct
 REL_THEMEUTILS = os.path.join("vn", "com", "bravesoft", "androidapp", "utils", "ThemeUtils.smali")
 REL_CHANGECOLORDIALOG = os.path.join("vn", "com", "bravesoft", "androidapp", "ui", "ChangeColorDialog.smali")
 REL_NOTICE = os.path.join("vn", "com", "bravesoft", "androidapp", "ui", "NoticeFragment.smali")
+REL_SPLASH = os.path.join("vn", "com", "bravesoft", "androidapp", "ui", "SplashFragment.smali")
 
 # マーカー(冪等判定)
 M_TOAST = "# domico-patch: gated login-toast click-through"
@@ -77,6 +98,7 @@ M_FORCEUPDATE = "# domico-patch: skip force-update dialog (gated)"
 M_THEMEUTILS = "# domico-patch: custom theme color"
 M_CHANGEDIALOG = "# domico-patch: custom color swatch & hook in ChangeColorDialog"
 M_THEMENOTICE = "# domico-patch: custom theme color on notice tabs"
+M_SPLASH = "# domico-patch: splash fixed-wait skip (gated)"
 
 
 def log(m):
@@ -1063,6 +1085,197 @@ def patch_noticefragment_theme(base_dir, check_only):
     return True, True, "injected PatchThemeColor.applyNoticeTabs into NoticeFragment"
 
 
+# ---- patch 16: SplashFragment fixed-wait skip ------------------------------
+
+# SplashFragment の更新確認イベント購読メソッド(onPassCheckUpdateEvent /
+# onPassUpdateEvent)は handler.postDelayed(runnable, 1000L) で processUI を
+# 予約する。遷移トリガーは残したまま、遅延値だけを PatchSplash.delay(J)J で
+# 差し替える。J 引数は 2 レジスタを占めるので、非 range 形式では
+# {handler, runnable, lo, hi}、range 形式では {vA .. vA+3} の 4 本になる。
+POSTDELAYED_SIG = "Landroid/os/Handler;->postDelayed(Ljava/lang/Runnable;J)Z"
+POSTDELAYED_RE = re.compile(
+    r"^(\s*)invoke-virtual\s*\{([vp]\d+),\s*([vp]\d+),\s*([vp]\d+),\s*([vp]\d+)\}\,\s*"
+    + re.escape(POSTDELAYED_SIG)
+    + r"\s*$"
+)
+POSTDELAYED_RANGE_RE = re.compile(
+    r"^(\s*)invoke-virtual/range\s*\{([vp])(\d+)\s*\.\.\s*([vp])(\d+)\}\,\s*"
+    + re.escape(POSTDELAYED_SIG)
+    + r"\s*$"
+)
+# 他クラスの同名フィールドに当たらないよう、宣言クラスまで含めて照合する。
+SPLASH_RUNNABLE_FIELD = "Lvn/com/bravesoft/androidapp/ui/SplashFragment;->runnable:Ljava/lang/Runnable;"
+METHOD_PARAMS_RE = re.compile(r"\(([^)]*)\)")
+REG_COUNT_RE = re.compile(r"^\s*\.(locals|registers)\s+(\d+)\s*$")
+PKG_SPLASH = "Lvn/com/bravesoft/androidapp/patch/PatchSplash;"
+SPLASH_EXPECTED_ANCHORS = 2
+MOVE_RESULT_WIDE_MAX_REG = 255  # move-result-wide vAA は 8bit
+
+
+def _parse_postdelayed(line):
+    """postDelayed 呼び出し行なら (indent, runnable_reg, lo, hi, is_range) を返す。"""
+    m = POSTDELAYED_RE.match(line)
+    if m:
+        return m.group(1), m.group(3), m.group(4), m.group(5), False
+    m = POSTDELAYED_RANGE_RE.match(line)
+    if m:
+        kind, first, kind_end, last = m.group(2), int(m.group(3)), m.group(4), int(m.group(5))
+        if kind != kind_end or last - first != 3:
+            return None
+        return m.group(1), f"{kind}{first + 1}", f"{kind}{first + 2}", f"{kind}{first + 3}", True
+    return None
+
+
+def _writes_wide(opcode):
+    """書き込み先が wide (vN と vN+1 の 2 本) になる命令か。"""
+    if opcode.startswith(("cmp-", "cmpl-", "cmpg-")):
+        return False  # long/double の比較結果は int
+    if "-to-" in opcode:
+        return opcode.endswith(("-to-long", "-to-double"))
+    return "-wide" in opcode or "-long" in opcode or "-double" in opcode
+
+
+def _param_words(method_line):
+    """.method 行の引数が占めるレジスタ数 (非 static なら this を含む)。J/D は 2 本。"""
+    m = METHOD_PARAMS_RE.search(method_line)
+    if not m:
+        return None
+    desc, i, words = m.group(1), 0, 0
+    while i < len(desc):
+        c = desc[i]
+        if c == "[":
+            while desc[i] == "[":
+                i += 1
+            if desc[i] == "L":
+                i = desc.index(";", i)
+            words += 1  # 配列は参照 1 本
+        elif c == "L":
+            i = desc.index(";", i)
+            words += 1
+        else:
+            words += 2 if c in "JD" else 1
+        i += 1
+    head = method_line.split("(", 1)[0].split()
+    return words + (0 if "static" in head else 1)
+
+
+def _method_locals(lines, method_start):
+    """メソッドのローカルレジスタ数。pN は v(locals+N) と同じレジスタを指す。"""
+    for k in range(method_start + 1, len(lines)):
+        m = REG_COUNT_RE.match(lines[k])
+        if m:
+            n = int(m.group(2))
+            if m.group(1) == "locals":
+                return n
+            params = _param_words(lines[method_start])
+            return None if params is None else n - params
+        if INSN_RE.match(lines[k]) or lines[k].startswith(".end method"):
+            return None
+    return None
+
+
+def _abs_reg(reg, locals_count):
+    """vN / pN を絶対番号へ直す。"""
+    num = int(reg[1:])
+    return num if reg[0] == "v" else locals_count + num
+
+
+def _runnable_source_is_field(lines, method_start, anchor, reg):
+    """anchor より前で reg へ最後に書き込む命令が SplashFragment.runnable の iget-object か。
+
+    直線的に後ろ向きへ走査する。ラベルに当たったら別経路から合流しうるので、
+    安全側に倒して対象外とする。wide 書き込み (vN-1 と vN の対) による上書きも見る。
+    p レジスタは v(locals+N) の別名なので、番号は絶対値に直して比べる
+    (例: 最後のローカル vK への wide 書き込みは p0 も壊す)。
+    レジスタ数が読めないメソッドは判定できないので対象外とする。
+    """
+    locals_count = _method_locals(lines, method_start)
+    if locals_count is None:
+        return False
+    target = _abs_reg(reg, locals_count)
+    for k in range(anchor - 1, method_start, -1):
+        if lines[k].lstrip().startswith(":"):
+            return False
+        m = INSN_RE.match(lines[k])
+        if not m:
+            continue
+        opcode, dest = m.group(1), m.group(2)
+        if opcode.startswith(NON_DEST_OPCODE_PREFIXES):
+            continue
+        written = _abs_reg(dest, locals_count)
+        if written == target:
+            return opcode == "iget-object" and SPLASH_RUNNABLE_FIELD in lines[k]
+        if written + 1 == target and _writes_wide(opcode):
+            return False
+    return False
+
+
+def patch_splash(base_dir, check_only):
+    _root, path = find_smali_dir(base_dir, REL_SPLASH)
+    if not path:
+        return False, False, "SplashFragment.smali not found"
+    lines = read_lines(path)
+    if M_SPLASH in "".join(lines):
+        return True, False, "already patched - skipped"
+
+    anchors = []  # (line_idx, indent, lo, hi, is_range, lo_abs)
+    method_start = None
+    for k, ln in enumerate(lines):
+        if ln.startswith(".method"):
+            method_start = k
+            continue
+        if ln.startswith(".end method"):
+            method_start = None
+            continue
+        if method_start is None:
+            continue
+        parsed = _parse_postdelayed(ln)
+        if not parsed:
+            continue
+        indent, runnable_reg, lo, hi, is_range = parsed
+        if _runnable_source_is_field(lines, method_start, k, runnable_reg):
+            # 判定済みなのでレジスタ数は読める。挿入時の上限チェック用に絶対番号を持つ。
+            lo_abs = _abs_reg(lo, _method_locals(lines, method_start))
+            anchors.append((k, indent, lo, hi, is_range, lo_abs))
+
+    if not anchors:
+        return False, False, "anchor handler.postDelayed(runnable, J) not found in SplashFragment"
+    # 購読メソッドは onPassCheckUpdateEvent / onPassUpdateEvent の 2 つ。片方だけ当たる
+    # 状態で通すと、公式更新で片側に 1 秒待ちが残っても CI が気づけないので FAIL にする。
+    if len(anchors) != SPLASH_EXPECTED_ANCHORS:
+        return False, False, (
+            f"expected {SPLASH_EXPECTED_ANCHORS} handler.postDelayed(runnable, J) "
+            f"in SplashFragment, found {len(anchors)}"
+        )
+    # 注入する move-result-wide は v0〜v255 しか指せない。range 形式の呼び出しは
+    # それより上のレジスタも使えるので、組めない形はここで FAIL にする
+    # (通すと smali のアセンブル時に分かりにくいエラーになる)。
+    for k, _indent, lo, _hi, _is_range, lo_abs in anchors:
+        if lo_abs > MOVE_RESULT_WIDE_MAX_REG:
+            return False, False, (
+                f"splash postDelayed delay register {lo} is beyond "
+                f"v{MOVE_RESULT_WIDE_MAX_REG} (move-result-wide limit) at line {k + 1}"
+            )
+    if check_only:
+        return True, False, f"would gate {len(anchors)} splash postDelayed call(s) [dry-run]"
+
+    # 末尾側から挿入してインデックスを保つ。冪等判定用マーカーは最初の呼び出しに付ける。
+    for idx in range(len(anchors) - 1, -1, -1):
+        k, indent, lo, hi, is_range, _lo_abs = anchors[idx]
+        marker = M_SPLASH if idx == 0 else f"{M_SPLASH} ({idx})"
+        # 元の呼び出しが使っていたレジスタ対をそのまま使う。非 range 形式の
+        # 元呼び出しが組めている以上 v15 以下なので、同じ形式で必ず組める。
+        args = f"{{{lo} .. {hi}}}" if is_range else f"{{{lo}, {hi}}}"
+        op = "invoke-static/range" if is_range else "invoke-static"
+        lines[k:k] = [
+            f"{indent}{marker}\n",
+            f"{indent}{op} {args}, {PKG_SPLASH}->delay(J)J\n",
+            f"{indent}move-result-wide {lo}\n",
+        ]
+    write_lines(path, lines)
+    return True, True, f"gated {len(anchors)} splash postDelayed call(s)"
+
+
 # ---- driver ----------------------------------------------------------------
 
 # (名前, 関数, 対象クラスの相対 smali パス)。
@@ -1085,6 +1298,7 @@ PATCHES = [
     ("theme-utils", patch_themeutils, REL_THEMEUTILS),
     ("theme-dialog", patch_changecolordialog, REL_CHANGECOLORDIALOG),
     ("theme-notice", patch_noticefragment_theme, REL_NOTICE),
+    ("splash", patch_splash, REL_SPLASH),
 ]
 
 
