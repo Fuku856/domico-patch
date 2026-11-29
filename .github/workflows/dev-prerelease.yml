@@ -2,12 +2,14 @@ name: Dev Pre-release (manual)
 
 # dev ブランチから手動実行してプレリリースを作成する。
 # checkout はトリガー元ブランチ(dev)を使うため、dev のパッチがそのまま適用される。
-# 本番ワークフロー(patch.yml)とはタグ名(patch-v{PV}-dev.{N})・prerelease フラグで分離。
+# 本番ワークフロー(patch.yml)とはタグ名(v{公式版}-{ビルド番号}-dev.{N})・prerelease フラグで分離。
 # スケジュール実行なし。手動トリガーのみ。
 #
 # タグ体系:
-#   patch-v{X.Y.Z}-dev.{N}  ← このワークフロー（dev プレリリース）
-#   patch-v{X.Y.Z}          ← release.yml（main マージ後の本番リリース）
+#   v{公式版}-{ビルド番号}-dev.{N}  ← このワークフロー（dev プレリリース。例 v1.5.6-1100-dev.4）
+#   patch-v{X.Y.Z}                 ← release.yml（main マージ後の版の確定）
+#   先頭を公式版にするのは、Obtainium がタグ中の最初の X.Y.Z をインストール済み
+#   versionName と比べるため。patch-v0.11.0-dev.N はダウングレード扱いで隠れる。
 #
 # 版の刻み方（version.py が SSOT）:
 #   直近の公式タグ patch-v{X.Y.Z} を基準に、以降のリリース対象コミット
@@ -18,11 +20,11 @@ name: Dev Pre-release (manual)
 #
 #   dev ビルドごとの区別は版番号ではなく、セムバーのプレリリース識別子
 #   `-dev.{N}` が担う(N は既存タグの最大+1):
-#     patch-v0.6.0-dev.1 → patch-v0.6.0-dev.2 → … → patch-v0.6.0（本リリース）
+#     v1.5.6-600-dev.1 → v1.5.6-600-dev.2 → … → v1.5.6-600（本リリース）
 #   0.6.0-dev.2 < 0.6.0 とセムバー順序が保たれ、本リリースは必ず 0.6.0 に収束する。
 #
 # Releases 一覧の扱い:
-#   ビルドごとに別タグ(patch-v{X.Y.Z}-dev.{N})が増えるので、すべて履歴として残る。
+#   ビルドごとに別タグ(v{公式版}-{ビルド番号}-dev.{N})が増えるので、すべて履歴として残る。
 #   N は毎回新しい値になるため、既存リリースを削除・作り直しすることはない。
 #
 # bump 条件:
@@ -67,7 +69,7 @@ jobs:
           OUT=$(python3 scripts/version.py --number-only --print-bumped)
           VER=$(printf '%s\n' "$OUT" | sed -n 1p)
           BUMPED=$(printf '%s\n' "$OUT" | sed -n 2p)
-          # プレリリース連番。既存 patch-v{VER}-dev.* タグの最大+1 なので、
+          # プレリリース連番。既存 dev タグの最大+1 なので、
           # タグ作成前のこの時点で「これから打つ N」が確定する。
           SEQ=$(python3 scripts/version.py --dev-seq)
           echo "version=$VER"   >> "$GITHUB_OUTPUT"
@@ -166,7 +168,8 @@ jobs:
           VC=$(echo "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
           echo "vn=$VN" >> "$GITHUB_OUTPUT"
           echo "vc=$VC" >> "$GITHUB_OUTPUT"
-          echo "tag=patch-v${{ steps.pver.outputs.version }}-dev.${{ steps.pver.outputs.seq }}" >> "$GITHUB_OUTPUT"
+          TAG=$(python3 scripts/version.py --dev-tag --app-version "$VN")
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Probed versionName=$VN versionCode=$VC"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -265,7 +268,7 @@ jobs:
           FNAME="${{ steps.bundle.outputs.fname }}"
           # 連番 N は既存タグの最大+1 で毎回新しくなるため、同名タグは存在しない。
           # よって既存リリースを削除して作り直す必要はなく、過去の
-          # patch-v{X.Y.Z}-dev.{N} はそのまま履歴として残る。
+          # dev タグはそのまま履歴として残る。
           #
           # --target: 指定しないと、まだ存在しないタグは既定ブランチ(main)の HEAD に
           #   作られる。dev からビルドしても全 dev タグが同じ main コミットを指し、
@@ -275,10 +278,8 @@ jobs:
           #   古い正式リリースまで遡るため、直前の dev タグ(無ければ最新の正式タグ)を明示する。
           VER="${{ steps.pver.outputs.version }}"
           SEQ="${{ steps.pver.outputs.seq }}"
-          PREV_DEV="patch-v${VER}-dev.$((SEQ - 1))"
-          if [ "$SEQ" -gt 1 ] && git rev-parse -q --verify "refs/tags/${PREV_DEV}" >/dev/null; then
-            START="$PREV_DEV"
-          else
+          START=$(python3 scripts/version.py --prev-dev-tag)
+          if [ -z "$START" ]; then
             START=$(git tag --list 'patch-v*' --sort=-v:refname | grep -E '^patch-v[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)
           fi
           echo "Release notes range: ${START:-<auto>}..${GITHUB_SHA}"

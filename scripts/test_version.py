@@ -130,7 +130,7 @@ class OneReleaseOneBumpTests(unittest.TestCase):
 
 
 class DevSeqTests(unittest.TestCase):
-    """dev プレリリース連番は既存 patch-v{X.Y.Z}-dev.* タグの最大 + 1。"""
+    """dev プレリリース連番は既存 dev タグ(新旧両形式)の最大 + 1。"""
 
     def setUp(self):
         self._real_git = version._git
@@ -170,6 +170,28 @@ class DevSeqTests(unittest.TestCase):
     def test_malformed_tags_are_ignored(self):
         self._stub_tags("patch-v0.6.0-dev.x\npatch-v0.6.0-devfoo\nrandom\n")
         self.assertEqual(version.dev_seq((0, 6, 0)), 1)
+
+    def test_release_form_tags_are_counted_across_base_versions(self):
+        self._stub_tags("v1.5.6-600-dev.2\nv1.5.7-600-dev.3\n")
+        self.assertEqual(version.dev_seq((0, 6, 0)), 4)
+
+    def test_release_form_of_other_build_number_is_ignored(self):
+        # 本番タグ(連番なし)と別パッチ版の dev タグは数えない
+        self._stub_tags("v1.5.6-600\nv1.5.6-700-dev.9\nv1.5.6-1600-dev.8\n")
+        self.assertEqual(version.dev_seq((0, 6, 0)), 1)
+
+    def test_old_and_new_forms_share_one_sequence(self):
+        self._stub_tags("patch-v0.11.0-dev.3\n")
+        self.assertEqual(version.dev_release_tag("1.5.6", (0, 11, 0)),
+                         "v1.5.6-1100-dev.4")
+
+    def test_prev_dev_tag_is_highest_seq(self):
+        self._stub_tags("v1.5.6-1100-dev.4\npatch-v0.11.0-dev.3\n")
+        self.assertEqual(version.prev_dev_tag((0, 11, 0)), "v1.5.6-1100-dev.4")
+
+    def test_prev_dev_tag_none_when_no_tags(self):
+        self._stub_tags("")
+        self.assertIsNone(version.prev_dev_tag((0, 11, 0)))
 
 
 class TagRegexTests(unittest.TestCase):
@@ -256,7 +278,8 @@ class CliffTagPatternTests(unittest.TestCase):
                 self.assertIsNone(self.pattern.search(t))
 
     def test_base_following_tags_are_not_boundaries(self):
-        for t in ("v1.5.4-patch", "v1.5.4-official", "v1.5.4-dev", "v1.5.6-1000", "v1.5.6-0"):
+        for t in ("v1.5.4-patch", "v1.5.4-official", "v1.5.4-dev", "v1.5.6-1000", "v1.5.6-0",
+                  "v1.5.6-1100-dev.4"):
             with self.subTest(tag=t):
                 self.assertIsNone(self.pattern.search(t))
 

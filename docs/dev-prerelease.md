@@ -14,7 +14,7 @@
 |------|---------------------|----------------------|
 | トリガー | スケジュール（毎日）+ 手動 | **手動のみ** |
 | 実行ブランチ | main | **dev** |
-| タグ名 | `v${VN}-patch` | `patch-v${PV}-dev.${N}` |
+| タグ名 | `v${VN}-${BUILD}` | `v${VN}-${BUILD}-dev.${N}` |
 | リリースタイトル | `Domico X.X.X Patched` | `[Preview] Patch vX.Y.Z / Base X.X.X` |
 | リリース種別 | 通常リリース | **プレリリース** |
 | パッチ版バンプ条件 | 自動（feat/fix 検知） | **bump あればビルド、なければスキップ**（`force=true` で強制） |
@@ -24,12 +24,12 @@
 `actions/checkout` はトリガー元ブランチをそのまま使うため、
 `dev` から実行すれば `dev` のパッチが自動的に適用される。
 
-タグ名 `patch-v${PV}-dev.${N}` の `${PV}` は、その dev が収束する予定の本番リリース
-`patch-v${PV}` と一致する。`${N}` は同じ `${PV}` に対する dev ビルドの連番で、
-既存タグの最大 + 1。セムバーのプレリリース識別子なので
-`0.6.0-dev.1 < 0.6.0-dev.2 < 0.6.0` の順序が保たれる。
+タグ名 `v${VN}-${BUILD}-dev.${N}` の `${VN}` は公式版、`${BUILD}` はその dev が収束する予定の
+パッチ版のビルド番号（`0.11.0` → `1100`）。`${N}` は同じパッチ版に対する dev ビルドの連番で、
+既存タグ（旧形式 `patch-v*-dev.*` を含む）の最大 + 1。
+先頭を公式版にする理由は [patch-versioning.md](patch-versioning.md#obtainium-との関係)。
 
-本番リリースの番号は dev で何回ビルドしたかに左右されない（`patch-v*-dev.*` は
+本番リリースの番号は dev で何回ビルドしたかに左右されない（dev タグは
 基準タグとして数えられないため）。詳細は [patch-versioning.md](patch-versioning.md)。
 
 ---
@@ -60,8 +60,8 @@
 ### 完了後の確認
 
 - Actions のログで全ステップが緑になったことを確認
-- **Releases** ページに `patch-v${PV}-dev.${N}` タグのプレリリースが作成される
-  - 例: `patch-v0.6.0-dev.2`
+- **Releases** ページに `v${VN}-${BUILD}-dev.${N}` タグのプレリリースが作成される
+  - 例: `v1.5.6-1100-dev.4`
   - タイトル: `[Preview] Patch vX.Y.Z / Base X.X.X`
   - ラベル: **Pre-release**（GitHub UI でオレンジ色で表示）
   - 添付ファイル: `domico-patch-vX.Y.Z-dev.N-baseX.X.X.apk`
@@ -72,6 +72,8 @@
 
 本番リリースと同じ手順。単一 `.apk` を通常どおり入れる。
 詳細は [install.md](install.md)。
+
+Obtainium で追う場合は、アプリの追加設定で「プレリリースを含める」を ON にする。
 
 ---
 
