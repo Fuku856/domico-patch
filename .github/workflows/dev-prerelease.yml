@@ -259,10 +259,28 @@ jobs:
           # 連番 N は既存タグの最大+1 で毎回新しくなるため、同名タグは存在しない。
           # よって既存リリースを削除して作り直す必要はなく、過去の
           # patch-v{X.Y.Z}-dev.{N} はそのまま履歴として残る。
+          #
+          # --target: 指定しないと、まだ存在しないタグは既定ブランチ(main)の HEAD に
+          #   作られる。dev からビルドしても全 dev タグが同じ main コミットを指し、
+          #   --generate-notes の比較範囲も毎回同じになってノートが全く同じになっていた
+          #   (v0.11.0-dev.1 / dev.2 で発生)。実際にビルドしたコミットにタグを打つ。
+          # --notes-start-tag: 比較の起点。GitHub の自動選択は prerelease を飛ばして
+          #   古い正式リリースまで遡るため、直前の dev タグ(無ければ最新の正式タグ)を明示する。
+          VER="${{ steps.pver.outputs.version }}"
+          SEQ="${{ steps.pver.outputs.seq }}"
+          PREV_DEV="patch-v${VER}-dev.$((SEQ - 1))"
+          if [ "$SEQ" -gt 1 ] && git rev-parse -q --verify "refs/tags/${PREV_DEV}" >/dev/null; then
+            START="$PREV_DEV"
+          else
+            START=$(git tag --list 'patch-v*' --sort=-v:refname | grep -E '^patch-v[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)
+          fi
+          echo "Release notes range: ${START:-<auto>}..${GITHUB_SHA}"
           gh release create "$TAG" "work/out/$FNAME" \
-            --title "[Preview] Domico Patch v${{ steps.pver.outputs.version }}-dev.${{ steps.pver.outputs.seq }} (Base v${{ steps.check.outputs.vn }})" \
-            --notes "Patch: v${{ steps.pver.outputs.version }}-dev.${{ steps.pver.outputs.seq }}  /  Base: ${{ steps.check.outputs.vn }} (versionCode ${{ steps.check.outputs.vc }})" \
+            --target "$GITHUB_SHA" \
+            --title "[Preview] Domico Patch v${VER}-dev.${SEQ} (Base v${{ steps.check.outputs.vn }})" \
+            --notes "Patch: v${VER}-dev.${SEQ}  /  Base: ${{ steps.check.outputs.vn }} (versionCode ${{ steps.check.outputs.vc }})" \
             --generate-notes \
+            ${START:+--notes-start-tag "$START"} \
             --prerelease
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
