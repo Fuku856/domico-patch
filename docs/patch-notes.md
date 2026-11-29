@@ -321,7 +321,8 @@
 - **なぜ遅延値だけか**: イベント受信 → `postDelayed` という遷移トリガーを残すことで、`onStop` の取り消し、
   復帰時の `PassUpdateEvent` 経路、`checkPushMessage` による通知起動がすべて公式のまま動く。
   `PatchSplash.delay` は公式値を引数で受け、OFF 時はそのまま返すので公式が値を変えても追従する。
-- アンカーが 1 件も見つからなければ FAIL、2 件以外なら件数をログに出す。
+- アンカーがちょうど 2 件でなければ FAIL（片方だけ当たる状態で通すと、公式更新で片側に 1 秒待ちが残っても CI が気づけないため）。
+  Runnable 引数の出どころは後ろ向きの直線走査で判定し、途中にラベルがある・wide 書き込みで上書きされている場合は対象外にする。
 
 ## ビルド方式: dex 差し替え（apktool 全体リビルドは使わない）
 apktool で `resources.arsc` / `AndroidManifest.xml` を再エンコードすると、一部端末（Xiaomi/HyperOS 等）が `INSTALL_FAILED_USER_RESTRICTED: Invalid apk` で弾く。そこで **外科的 dex 差し替え** に変更した。

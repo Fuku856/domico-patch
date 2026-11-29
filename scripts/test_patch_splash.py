@@ -7,7 +7,8 @@
   - runnable フィールド以外を渡す postDelayed は対象外であること
   - --check (dry-run) がファイルを書き換えないこと
   - 2回目実行が冪等にスキップすること
-  - アンカー欠落時に確実に FAIL (ok=False) になること
+  - アンカー欠落時・件数が 2 でないときに確実に FAIL (ok=False) になること
+  - ラベル越し・wide 書き込みで runnable レジスタが上書きされる形は対象外になること
 を標準 unittest のみで検証する。
 """
 import os
@@ -28,11 +29,11 @@ SAMPLE_SPLASH = f"""\
 .super Lvn/com/bravesoft/androidapp/base/BaseMVVMFragment;
 
 .field private handler:Landroid/os/Handler;
-.field private final runnable:Ljava/lang/Runnable;
+.field private runnable:Ljava/lang/Runnable;
 .field private other:Ljava/lang/Runnable;
 
 .method public final onPassCheckUpdateEvent(Lvn/com/bravesoft/androidapp/event/CheckUpdateEvent;)V
-    .locals 3
+    .registers 5
 
     iget-object p1, p0, {CLS}->handler:Landroid/os/Handler;
 
@@ -46,7 +47,7 @@ SAMPLE_SPLASH = f"""\
 .end method
 
 .method public final onPassUpdateEvent(Lvn/com/bravesoft/androidapp/event/PassUpdateEvent;)V
-    .locals 6
+    .registers 8
 
     iget-object v5, p0, {CLS}->handler:Landroid/os/Handler;
 
@@ -60,7 +61,7 @@ SAMPLE_SPLASH = f"""\
 .end method
 
 .method public final unrelated()V
-    .locals 3
+    .registers 4
 
     iget-object v0, p0, {CLS}->handler:Landroid/os/Handler;
 
@@ -94,7 +95,6 @@ class PatchSplashTests(unittest.TestCase):
             self.assertTrue(ok, msg)
             self.assertFalse(changed)
             self.assertIn("would gate 2", msg)
-            self.assertNotIn("expected 2", msg)
             self.assertEqual(self._read(path), SAMPLE_SPLASH)
 
     def test_injects_both_subscribers_and_is_idempotent(self):
@@ -149,30 +149,57 @@ class PatchSplashTests(unittest.TestCase):
                 patched,
             )
 
-    def test_reports_unexpected_count(self):
-        # 片方の購読メソッドが runnable 以外を渡す版を想定。注入はするが件数を報告する。
-        src = SAMPLE_SPLASH.replace(
+    def _assert_fails_with_one(self, src):
+        """片方の購読メソッドだけが当たる形は、書き換えずに FAIL すること。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._write_fixture(tmp, src)
+            for check_only in (True, False):
+                ok, changed, msg = patch_smali.patch_splash(tmp, check_only=check_only)
+                self.assertFalse(ok, msg)
+                self.assertFalse(changed)
+                self.assertIn("expected 2", msg)
+                self.assertIn("found 1", msg)
+            self.assertEqual(self._read(path), src)
+
+    def test_fails_when_only_one_subscriber_matches(self):
+        # 片方の購読メソッドが runnable 以外を渡す版を想定。
+        self._assert_fails_with_one(SAMPLE_SPLASH.replace(
             f"iget-object v4, p0, {CLS}->runnable:Ljava/lang/Runnable;",
             f"iget-object v4, p0, {CLS}->other:Ljava/lang/Runnable;",
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            self._write_fixture(tmp, src)
-            ok, changed, msg = patch_smali.patch_splash(tmp, check_only=False)
-            self.assertTrue(ok, msg)
-            self.assertTrue(changed)
-            self.assertIn("expected 2, found 1", msg)
+        ))
 
     def test_runnable_register_overwritten_is_not_target(self):
         # runnable を読んだ後に同じレジスタを別値で上書きしていたら対象外。
-        src = SAMPLE_SPLASH.replace(
+        self._assert_fails_with_one(SAMPLE_SPLASH.replace(
             "    const-wide/16 v1, 0x3e8\n",
             "    const/4 v0, 0x0\n\n    const-wide/16 v1, 0x3e8\n",
+        ))
+
+    def test_runnable_register_overwritten_by_wide_pair_is_not_target(self):
+        # const-wide v3 は v3 と v4 の両方に書く。runnable を入れた v4 が壊れるので対象外。
+        self._assert_fails_with_one(SAMPLE_SPLASH.replace(
+            "    const-wide/16 v2, 0x3e8\n",
+            "    const-wide/16 v3, 0x0\n\n    const-wide/16 v2, 0x3e8\n",
+        ))
+
+    def test_label_between_load_and_call_is_not_target(self):
+        # ラベルがあると別経路から合流しうるので、出どころを断定せず対象外にする。
+        self._assert_fails_with_one(SAMPLE_SPLASH.replace(
+            "    const-wide/16 v1, 0x3e8\n",
+            "    :cond_0\n    const-wide/16 v1, 0x3e8\n",
+        ))
+
+    def test_long_compare_into_pair_low_is_not_an_overwrite(self):
+        # cmp-long の結果は int (1 本) なので、v3 への書き込みは v4 を壊さない。
+        src = SAMPLE_SPLASH.replace(
+            "    const-wide/16 v2, 0x3e8\n",
+            "    cmp-long v3, v0, v0\n\n    const-wide/16 v2, 0x3e8\n",
         )
         with tempfile.TemporaryDirectory() as tmp:
             self._write_fixture(tmp, src)
             ok, _changed, msg = patch_smali.patch_splash(tmp, check_only=True)
             self.assertTrue(ok, msg)
-            self.assertIn("would gate 1", msg)
+            self.assertIn("would gate 2", msg)
 
     def test_fails_when_splash_missing(self):
         with tempfile.TemporaryDirectory() as tmp:

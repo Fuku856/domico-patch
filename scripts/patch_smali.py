@@ -19,6 +19,9 @@ Domico 非公式パッチ群の smali 適用スクリプト。
      (タップで設定ダイアログ)。
   7. 下部ナビ長押し導線(MainTabHostFragment.init): 「メニュー」タブ長押しで
      設定ダイアログを開く(PatchSettingsEntry.installNav)。
+  …(8〜15 は各パッチ節のコメント参照)
+  16. 起動時間の短縮(SplashFragment): 更新確認後の handler.postDelayed(runnable, 1000L)
+     の遅延値を PatchSplash.delay で差し替え、PatchPrefs.splashNoWait のとき 0 にする。
 
 設計方針(公式更新で再適用しやすくする):
   - 行番号ではなく「クラス + メソッド + 命令パターン」をアンカーにする。
@@ -1085,6 +1088,7 @@ POSTDELAYED_RANGE_RE = re.compile(
 )
 SPLASH_RUNNABLE_FIELD = "->runnable:Ljava/lang/Runnable;"
 PKG_SPLASH = "Lvn/com/bravesoft/androidapp/patch/PatchSplash;"
+SPLASH_EXPECTED_ANCHORS = 2
 
 
 def _parse_postdelayed(line):
@@ -1101,16 +1105,36 @@ def _parse_postdelayed(line):
     return None
 
 
+def _writes_wide(opcode):
+    """書き込み先が wide (vN と vN+1 の 2 本) になる命令か。"""
+    if opcode.startswith(("cmp-", "cmpl-", "cmpg-")):
+        return False  # long/double の比較結果は int
+    if "-to-" in opcode:
+        return opcode.endswith(("-to-long", "-to-double"))
+    return "-wide" in opcode or "-long" in opcode or "-double" in opcode
+
+
 def _runnable_source_is_field(lines, method_start, anchor, reg):
-    """anchor より前で reg へ最後に書き込む命令が SplashFragment.runnable の iget-object か。"""
+    """anchor より前で reg へ最後に書き込む命令が SplashFragment.runnable の iget-object か。
+
+    直線的に後ろ向きへ走査する。ラベルに当たったら別経路から合流しうるので、
+    安全側に倒して対象外とする。wide 書き込み (vN-1 と vN の対) による上書きも見る。
+    """
+    kind, num = reg[0], int(reg[1:])
+    pair_low = f"{kind}{num - 1}" if num > 0 else None
     for k in range(anchor - 1, method_start, -1):
+        if lines[k].lstrip().startswith(":"):
+            return False
         m = INSN_RE.match(lines[k])
         if not m:
             continue
         opcode, dest = m.group(1), m.group(2)
-        if dest != reg or opcode.startswith(NON_DEST_OPCODE_PREFIXES):
+        if opcode.startswith(NON_DEST_OPCODE_PREFIXES):
             continue
-        return opcode == "iget-object" and SPLASH_RUNNABLE_FIELD in lines[k]
+        if dest == reg:
+            return opcode == "iget-object" and SPLASH_RUNNABLE_FIELD in lines[k]
+        if dest == pair_low and _writes_wide(opcode):
+            return False
     return False
 
 
@@ -1142,9 +1166,15 @@ def patch_splash(base_dir, check_only):
 
     if not anchors:
         return False, False, "anchor handler.postDelayed(runnable, J) not found in SplashFragment"
-    note = "" if len(anchors) == 2 else f" (expected 2, found {len(anchors)})"
+    # 購読メソッドは onPassCheckUpdateEvent / onPassUpdateEvent の 2 つ。片方だけ当たる
+    # 状態で通すと、公式更新で片側に 1 秒待ちが残っても CI が気づけないので FAIL にする。
+    if len(anchors) != SPLASH_EXPECTED_ANCHORS:
+        return False, False, (
+            f"expected {SPLASH_EXPECTED_ANCHORS} handler.postDelayed(runnable, J) "
+            f"in SplashFragment, found {len(anchors)}"
+        )
     if check_only:
-        return True, False, f"would gate {len(anchors)} splash postDelayed call(s){note} [dry-run]"
+        return True, False, f"would gate {len(anchors)} splash postDelayed call(s) [dry-run]"
 
     # 末尾側から挿入してインデックスを保つ。冪等判定用マーカーは最初の呼び出しに付ける。
     for idx in range(len(anchors) - 1, -1, -1):
@@ -1160,7 +1190,7 @@ def patch_splash(base_dir, check_only):
             f"{indent}move-result-wide {lo}\n",
         ]
     write_lines(path, lines)
-    return True, True, f"gated {len(anchors)} splash postDelayed call(s){note}"
+    return True, True, f"gated {len(anchors)} splash postDelayed call(s)"
 
 
 # ---- driver ----------------------------------------------------------------
