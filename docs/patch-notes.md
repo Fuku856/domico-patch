@@ -322,7 +322,10 @@
   復帰時の `PassUpdateEvent` 経路、`checkPushMessage` による通知起動がすべて公式のまま動く。
   `PatchSplash.delay` は公式値を引数で受け、OFF 時はそのまま返すので公式が値を変えても追従する。
 - アンカーがちょうど 2 件でなければ FAIL（片方だけ当たる状態で通すと、公式更新で片側に 1 秒待ちが残っても CI が気づけないため）。
-  Runnable 引数の出どころは後ろ向きの直線走査で判定し、途中にラベルがある・wide 書き込みで上書きされている場合は対象外にする。
+  Runnable 引数の出どころは後ろ向きの直線走査で判定し、`SplashFragment` 自身の `runnable` フィールド
+  （宣言クラスまで一致）を `iget-object` したものだけを対象にする。途中にラベルがある・wide 書き込みで上書きされている場合は対象外。
+  p レジスタは `v(locals+N)` の別名なので、`.locals` / `.registers` と引数から絶対番号に直して比べる
+  （最後のローカルへの wide 書き込みが `p0` を壊す形も検出する）。レジスタ数が読めないメソッドは対象外。
 
 ## ビルド方式: dex 差し替え（apktool 全体リビルドは使わない）
 apktool で `resources.arsc` / `AndroidManifest.xml` を再エンコードすると、一部端末（Xiaomi/HyperOS 等）が `INSTALL_FAILED_USER_RESTRICTED: Invalid apk` で弾く。そこで **外科的 dex 差し替え** に変更した。

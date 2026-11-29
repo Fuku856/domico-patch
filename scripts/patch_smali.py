@@ -19,9 +19,24 @@ Domico 非公式パッチ群の smali 適用スクリプト。
      (タップで設定ダイアログ)。
   7. 下部ナビ長押し導線(MainTabHostFragment.init): 「メニュー」タブ長押しで
      設定ダイアログを開く(PatchSettingsEntry.installNav)。
-  …(8〜15 は各パッチ節のコメント参照)
+  8. 時間外チェックイン(HomeFragment.showUICheckIn): 時間外のボタンを
+     PatchCheckIn.enableOutOfTime で押下可能にし、タップ時に confirmOutOfTime で
+     確認ダイアログを出す(既定オフ)。
+  9. E1015 回避(AppModule.provideRetrofit): OkHttp クライアントへ
+     PatchCheckInBypass のインターセプタを追加する。
+  10. 開始時間での自動チェックイン(HomeFragment): 時間外チェックインの子機能(既定オフ)。
+  11. Push ペイロード保存(MyFirebaseMessagingService.onMessageReceived):
+     PatchPushDump.dump を差し込む(push_debug_log が true のときだけ記録)。
+  12. 強制アップデート スキップ(MainActivity.observeViewModel の ForceUpdateDTO 観測ラムダ)。
+  13. テーマカラーの自由選択(ThemeUtils): テーマ色の取得を PatchThemeColor 経由にし、
+     カスタム色に対応させる。
+  14. 同上(ChangeColorDialog): カスタム色の枠を追加し、選択をフックする。
+  15. 同上(NoticeFragment): タブ色を PatchThemeColor.applyNoticeTabs で合わせる。
   16. 起動時間の短縮(SplashFragment): 更新確認後の handler.postDelayed(runnable, 1000L)
      の遅延値を PatchSplash.delay で差し替え、PatchPrefs.splashNoWait のとき 0 にする。
+
+番号は本ファイル内の節番号("# ---- patch N")で、README / docs/patch-notes.md の
+見出し番号とは独立している(各文書は機能の並びで番号を振る)。
 
 設計方針(公式更新で再適用しやすくする):
   - 行番号ではなく「クラス + メソッド + 命令パターン」をアンカーにする。
@@ -1086,7 +1101,10 @@ POSTDELAYED_RANGE_RE = re.compile(
     + re.escape(POSTDELAYED_SIG)
     + r"\s*$"
 )
-SPLASH_RUNNABLE_FIELD = "->runnable:Ljava/lang/Runnable;"
+# 他クラスの同名フィールドに当たらないよう、宣言クラスまで含めて照合する。
+SPLASH_RUNNABLE_FIELD = "Lvn/com/bravesoft/androidapp/ui/SplashFragment;->runnable:Ljava/lang/Runnable;"
+METHOD_PARAMS_RE = re.compile(r"\(([^)]*)\)")
+REG_COUNT_RE = re.compile(r"^\s*\.(locals|registers)\s+(\d+)\s*$")
 PKG_SPLASH = "Lvn/com/bravesoft/androidapp/patch/PatchSplash;"
 SPLASH_EXPECTED_ANCHORS = 2
 
@@ -1114,14 +1132,64 @@ def _writes_wide(opcode):
     return "-wide" in opcode or "-long" in opcode or "-double" in opcode
 
 
+def _param_words(method_line):
+    """.method 行の引数が占めるレジスタ数 (非 static なら this を含む)。J/D は 2 本。"""
+    m = METHOD_PARAMS_RE.search(method_line)
+    if not m:
+        return None
+    desc, i, words = m.group(1), 0, 0
+    while i < len(desc):
+        c = desc[i]
+        if c == "[":
+            while desc[i] == "[":
+                i += 1
+            if desc[i] == "L":
+                i = desc.index(";", i)
+            words += 1  # 配列は参照 1 本
+        elif c == "L":
+            i = desc.index(";", i)
+            words += 1
+        else:
+            words += 2 if c in "JD" else 1
+        i += 1
+    head = method_line.split("(", 1)[0].split()
+    return words + (0 if "static" in head else 1)
+
+
+def _method_locals(lines, method_start):
+    """メソッドのローカルレジスタ数。pN は v(locals+N) と同じレジスタを指す。"""
+    for k in range(method_start + 1, len(lines)):
+        m = REG_COUNT_RE.match(lines[k])
+        if m:
+            n = int(m.group(2))
+            if m.group(1) == "locals":
+                return n
+            params = _param_words(lines[method_start])
+            return None if params is None else n - params
+        if INSN_RE.match(lines[k]) or lines[k].startswith(".end method"):
+            return None
+    return None
+
+
+def _abs_reg(reg, locals_count):
+    """vN / pN を絶対番号へ直す。"""
+    num = int(reg[1:])
+    return num if reg[0] == "v" else locals_count + num
+
+
 def _runnable_source_is_field(lines, method_start, anchor, reg):
     """anchor より前で reg へ最後に書き込む命令が SplashFragment.runnable の iget-object か。
 
     直線的に後ろ向きへ走査する。ラベルに当たったら別経路から合流しうるので、
     安全側に倒して対象外とする。wide 書き込み (vN-1 と vN の対) による上書きも見る。
+    p レジスタは v(locals+N) の別名なので、番号は絶対値に直して比べる
+    (例: 最後のローカル vK への wide 書き込みは p0 も壊す)。
+    レジスタ数が読めないメソッドは判定できないので対象外とする。
     """
-    kind, num = reg[0], int(reg[1:])
-    pair_low = f"{kind}{num - 1}" if num > 0 else None
+    locals_count = _method_locals(lines, method_start)
+    if locals_count is None:
+        return False
+    target = _abs_reg(reg, locals_count)
     for k in range(anchor - 1, method_start, -1):
         if lines[k].lstrip().startswith(":"):
             return False
@@ -1131,9 +1199,10 @@ def _runnable_source_is_field(lines, method_start, anchor, reg):
         opcode, dest = m.group(1), m.group(2)
         if opcode.startswith(NON_DEST_OPCODE_PREFIXES):
             continue
-        if dest == reg:
+        written = _abs_reg(dest, locals_count)
+        if written == target:
             return opcode == "iget-object" and SPLASH_RUNNABLE_FIELD in lines[k]
-        if dest == pair_low and _writes_wide(opcode):
+        if written + 1 == target and _writes_wide(opcode):
             return False
     return False
 

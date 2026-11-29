@@ -201,6 +201,62 @@ class PatchSplashTests(unittest.TestCase):
             self.assertTrue(ok, msg)
             self.assertIn("would gate 2", msg)
 
+    def test_runnable_field_of_other_class_is_not_target(self):
+        # 同名でも宣言クラスが SplashFragment 以外のフィールドは対象外。
+        self._assert_fails_with_one(SAMPLE_SPLASH.replace(
+            f"iget-object v4, p0, {CLS}->runnable:Ljava/lang/Runnable;",
+            "iget-object v4, p0, Lvn/com/bravesoft/androidapp/ui/Other;->runnable:Ljava/lang/Runnable;",
+        ))
+
+    def test_wide_write_to_last_local_clobbers_p0(self):
+        # .registers 8 で引数 2 本 (this + event) なら locals=6、p0 は v6 の別名。
+        # const-wide v5 は v5 と v6 (= p0) に書くので、p0 に入れた runnable は壊れる。
+        method = (
+            f"    iget-object p1, p0, {CLS}->handler:Landroid/os/Handler;\n\n"
+            f"    iget-object p0, p0, {CLS}->runnable:Ljava/lang/Runnable;\n\n"
+            "    const-wide/16 v5, 0x0\n\n"
+            "    const-wide/16 v2, 0x3e8\n\n"
+            f"    invoke-virtual {{p1, p0, v2, v3}}, {CALL}\n"
+        )
+        original = (
+            f"    iget-object v5, p0, {CLS}->handler:Landroid/os/Handler;\n\n"
+            f"    iget-object v4, p0, {CLS}->runnable:Ljava/lang/Runnable;\n\n"
+            "    const-wide/16 v2, 0x3e8\n\n"
+            f"    invoke-virtual {{v5, v4, v2, v3}}, {CALL}\n"
+        )
+        self.assertIn(original, SAMPLE_SPLASH)
+        self._assert_fails_with_one(SAMPLE_SPLASH.replace(original, method))
+        # 同じ形でも上書きが無ければ対象になる (判定が別名だけで落ちていないこと)。
+        ok_src = SAMPLE_SPLASH.replace(original, method.replace("    const-wide/16 v5, 0x0\n\n", ""))
+        with tempfile.TemporaryDirectory() as tmp:
+            self._write_fixture(tmp, ok_src)
+            ok, _changed, msg = patch_smali.patch_splash(tmp, check_only=True)
+            self.assertTrue(ok, msg)
+            self.assertIn("would gate 2", msg)
+
+    def test_runnable_in_p_register_is_target(self):
+        # 別名を絶対番号で比べても、上書きの無い p レジスタの runnable は対象のまま。
+        src = SAMPLE_SPLASH.replace(
+            f"iget-object v4, p0, {CLS}->runnable:Ljava/lang/Runnable;",
+            f"iget-object p1, p0, {CLS}->runnable:Ljava/lang/Runnable;",
+        ).replace("invoke-virtual {v5, v4, v2, v3}", "invoke-virtual {v5, p1, v2, v3}")
+        with tempfile.TemporaryDirectory() as tmp:
+            self._write_fixture(tmp, src)
+            ok, _changed, msg = patch_smali.patch_splash(tmp, check_only=True)
+            self.assertTrue(ok, msg)
+            self.assertIn("would gate 2", msg)
+
+    def test_missing_register_count_is_not_target(self):
+        # .registers / .locals が無いと p レジスタの位置が決まらないので対象外。
+        self._assert_fails_with_one(SAMPLE_SPLASH.replace("    .registers 8\n", "", 1))
+
+    def test_param_words(self):
+        pw = patch_smali._param_words
+        self.assertEqual(pw(".method public final f(Lcom/a/B;)V"), 2)
+        self.assertEqual(pw(".method public static g(JI)V"), 3)
+        self.assertEqual(pw(".method private static final h(Lx/Y;[J[[Ljava/lang/String;D)Z"), 5)
+        self.assertEqual(pw(".method public constructor <init>()V"), 1)
+
     def test_fails_when_splash_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
             ok, changed, _msg = patch_smali.patch_splash(tmp, check_only=False)
