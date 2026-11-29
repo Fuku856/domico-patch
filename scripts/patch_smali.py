@@ -22,8 +22,10 @@ Domico 非公式パッチ群の smali 適用スクリプト。
   8. 時間外チェックイン(HomeFragment.showUICheckIn): 時間外のボタンを
      PatchCheckIn.enableOutOfTime で押下可能にし、タップ時に confirmOutOfTime で
      確認ダイアログを出す(既定オフ)。
-  9. E1015 回避(AppModule.provideRetrofit): OkHttp クライアントへ
-     PatchCheckInBypass のインターセプタを追加する。
+  9. 時間外チェックインの応答差し替え(AppModule.provideRetrofit): OkHttp クライアントへ
+     PatchCheckInBypass のインターセプタを追加する。時間外チェックインが ON のとき、
+     サーバーが E1015 で拒否した送信を端末側で成功応答に差し替えて表示する
+     (サーバーにチェックインは記録されない)。
   10. 開始時間での自動チェックイン(HomeFragment): 時間外チェックインの子機能(既定オフ)。
   11. Push ペイロード保存(MyFirebaseMessagingService.onMessageReceived):
      PatchPushDump.dump を差し込む(push_debug_log が true のときだけ記録)。
@@ -1107,6 +1109,7 @@ METHOD_PARAMS_RE = re.compile(r"\(([^)]*)\)")
 REG_COUNT_RE = re.compile(r"^\s*\.(locals|registers)\s+(\d+)\s*$")
 PKG_SPLASH = "Lvn/com/bravesoft/androidapp/patch/PatchSplash;"
 SPLASH_EXPECTED_ANCHORS = 2
+MOVE_RESULT_WIDE_MAX_REG = 255  # move-result-wide vAA は 8bit
 
 
 def _parse_postdelayed(line):
@@ -1215,7 +1218,7 @@ def patch_splash(base_dir, check_only):
     if M_SPLASH in "".join(lines):
         return True, False, "already patched - skipped"
 
-    anchors = []  # (line_idx, indent, lo, hi, is_range)
+    anchors = []  # (line_idx, indent, lo, hi, is_range, lo_abs)
     method_start = None
     for k, ln in enumerate(lines):
         if ln.startswith(".method"):
@@ -1231,7 +1234,9 @@ def patch_splash(base_dir, check_only):
             continue
         indent, runnable_reg, lo, hi, is_range = parsed
         if _runnable_source_is_field(lines, method_start, k, runnable_reg):
-            anchors.append((k, indent, lo, hi, is_range))
+            # 判定済みなのでレジスタ数は読める。挿入時の上限チェック用に絶対番号を持つ。
+            lo_abs = _abs_reg(lo, _method_locals(lines, method_start))
+            anchors.append((k, indent, lo, hi, is_range, lo_abs))
 
     if not anchors:
         return False, False, "anchor handler.postDelayed(runnable, J) not found in SplashFragment"
@@ -1242,12 +1247,21 @@ def patch_splash(base_dir, check_only):
             f"expected {SPLASH_EXPECTED_ANCHORS} handler.postDelayed(runnable, J) "
             f"in SplashFragment, found {len(anchors)}"
         )
+    # 注入する move-result-wide は v0〜v255 しか指せない。range 形式の呼び出しは
+    # それより上のレジスタも使えるので、組めない形はここで FAIL にする
+    # (通すと smali のアセンブル時に分かりにくいエラーになる)。
+    for k, _indent, lo, _hi, _is_range, lo_abs in anchors:
+        if lo_abs > MOVE_RESULT_WIDE_MAX_REG:
+            return False, False, (
+                f"splash postDelayed delay register {lo} is beyond "
+                f"v{MOVE_RESULT_WIDE_MAX_REG} (move-result-wide limit) at line {k + 1}"
+            )
     if check_only:
         return True, False, f"would gate {len(anchors)} splash postDelayed call(s) [dry-run]"
 
     # 末尾側から挿入してインデックスを保つ。冪等判定用マーカーは最初の呼び出しに付ける。
     for idx in range(len(anchors) - 1, -1, -1):
-        k, indent, lo, hi, is_range = anchors[idx]
+        k, indent, lo, hi, is_range, _lo_abs = anchors[idx]
         marker = M_SPLASH if idx == 0 else f"{M_SPLASH} ({idx})"
         # 元の呼び出しが使っていたレジスタ対をそのまま使う。非 range 形式の
         # 元呼び出しが組めている以上 v15 以下なので、同じ形式で必ず組める。

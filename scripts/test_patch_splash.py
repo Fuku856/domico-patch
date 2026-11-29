@@ -257,6 +257,47 @@ class PatchSplashTests(unittest.TestCase):
         self.assertEqual(pw(".method private static final h(Lx/Y;[J[[Ljava/lang/String;D)Z"), 5)
         self.assertEqual(pw(".method public constructor <init>()V"), 1)
 
+    def _range_src(self, first):
+        """2 つ目の購読メソッドを range 形式 {v<first> .. v<first+3>} にしたフィクスチャ。"""
+        return SAMPLE_SPLASH.replace(
+            "    .registers 8\n", f"    .registers {first + 6}\n",
+        ).replace(
+            f"iget-object v5, p0, {CLS}->handler:Landroid/os/Handler;",
+            f"iget-object v{first}, p0, {CLS}->handler:Landroid/os/Handler;",
+        ).replace(
+            f"iget-object v4, p0, {CLS}->runnable:Ljava/lang/Runnable;",
+            f"iget-object v{first + 1}, p0, {CLS}->runnable:Ljava/lang/Runnable;",
+        ).replace(
+            "const-wide/16 v2, 0x3e8", f"const-wide/16 v{first + 2}, 0x3e8",
+        ).replace(
+            f"invoke-virtual {{v5, v4, v2, v3}}, {CALL}",
+            f"invoke-virtual/range {{v{first} .. v{first + 3}}}, {CALL}",
+        )
+
+    def test_range_delay_register_at_limit_is_patched(self):
+        # 遅延値の対の下側が v255 なら move-result-wide v255 で組めるので注入する。
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._write_fixture(tmp, self._range_src(253))
+            ok, changed, msg = patch_smali.patch_splash(tmp, check_only=False)
+            self.assertTrue(ok, msg)
+            self.assertTrue(changed)
+            self.assertIn(
+                f"    invoke-static/range {{v255 .. v256}}, {HOOK}\n    move-result-wide v255\n",
+                self._read(path),
+            )
+
+    def test_range_delay_register_beyond_limit_fails(self):
+        # 下側が v256 以上だと move-result-wide で指せないので、書き換えずに FAIL する。
+        src = self._range_src(254)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._write_fixture(tmp, src)
+            for check_only in (True, False):
+                ok, changed, msg = patch_smali.patch_splash(tmp, check_only=check_only)
+                self.assertFalse(ok, msg)
+                self.assertFalse(changed)
+                self.assertIn("v255", msg)
+            self.assertEqual(self._read(path), src)
+
     def test_fails_when_splash_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
             ok, changed, _msg = patch_smali.patch_splash(tmp, check_only=False)

@@ -326,6 +326,7 @@
   （宣言クラスまで一致）を `iget-object` したものだけを対象にする。途中にラベルがある・wide 書き込みで上書きされている場合は対象外。
   p レジスタは `v(locals+N)` の別名なので、`.locals` / `.registers` と引数から絶対番号に直して比べる
   （最後のローカルへの wide 書き込みが `p0` を壊す形も検出する）。レジスタ数が読めないメソッドは対象外。
+- range 形式の呼び出しで遅延値のレジスタが v255 を超える場合も FAIL（注入する `move-result-wide` は v0〜v255 しか指せないため）。
 
 ## ビルド方式: dex 差し替え（apktool 全体リビルドは使わない）
 apktool で `resources.arsc` / `AndroidManifest.xml` を再エンコードすると、一部端末（Xiaomi/HyperOS 等）が `INSTALL_FAILED_USER_RESTRICTED: Invalid apk` で弾く。そこで **外科的 dex 差し替え** に変更した。
