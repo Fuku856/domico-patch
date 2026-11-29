@@ -48,6 +48,10 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      # 単体テストが落ちるコードにはタグも Release も作らない(build_apk は needs で止まる)。
+      - name: Run unit tests
+        run: python3 -m unittest discover -s scripts -p "test_*.py" -v
+
       - name: Compute next patch version
         id: ver
         run: |

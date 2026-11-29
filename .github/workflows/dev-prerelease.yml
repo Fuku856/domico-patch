@@ -166,6 +166,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Run unit tests
+        if: env.SKIP != 'true'
+        run: python3 -m unittest discover -s scripts -p "test_*.py" -v
+
       - name: Verify patch still applies (dry-run)
         if: env.SKIP != 'true'
         run: |

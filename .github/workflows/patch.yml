@@ -224,6 +224,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # パッチャー自体が壊れていたらパッチ版を作らない。公式ミラーは前段で公開済みのまま。
+      - name: Run unit tests
+        if: steps.check.outputs.new == 'true' || inputs.force
+        run: python3 -m unittest discover -s scripts -p "test_*.py" -v
+
       - name: Verify patch still applies (dry-run, ビルド前検査)
         if: steps.check.outputs.new == 'true' || inputs.force
         run: |
