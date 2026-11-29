@@ -17,11 +17,11 @@ APK を配る GitHub リリース(v{ベース版}-{N})は「公式 Domico の版
       セムバーの番号は「そのリリースが含む変更の最大の重さ」を表すので、feat が
       何本入っていてもリリースとしては minor 1 回(0.5.3 -> 0.6.0)。コミット本数
       では刻まない。
-  - dev プレリリース: 同じ次版に対して `-dev.{N}` の連番を振る(N は既存の dev タグの
-      最大 + 1、無ければ 1)。Release タグは `v{ベース版}-{ビルド番号}-dev.{N}`。
-      Obtainium はタグ中の最初の `X.Y.Z` をインストール済み versionName と比べるため、
-      先頭をベース版にしないとダウングレード扱いで更新が隠れる。旧形式
-      `patch-v{X.Y.Z}-dev.{N}` のタグも連番の対象に含める。
+  - dev プレリリース: 版の表示は次版に連番を付けた `X.Y.Z-dev.{N}`。Release タグは
+      `v{ベース版}-{直近の本番のビルド番号}.{N}`(0.10.0 の次を開発中なら `v1.5.6-1000.5`)。
+      ObtainX はタグに `dev` があるとインストール済み versionName `1.5.6` の
+      プレリリース=古い版とみなすため、タグには入れない。直近の本番の後・次の本番の前に
+      並ぶ。N は既存 dev タグ(旧形式を含む)の最大 + 1、無ければ 1。
         0.6.0-dev.1 < 0.6.0-dev.2 < 0.6.0
       とセムバーのプレリリース順序が保たれ、本リリースは必ず 0.6.0 に収束する。
       「dev ビルドごとに別タグを残す」要件は版番号ではなくこの連番が担う。
@@ -60,8 +60,10 @@ TAG_PREFIX = "patch-v"
 _TAG_RE = re.compile(r"^patch-v(\d+)\.(\d+)\.(\d+)$")
 # dev プレリリースの旧形式タグ。`.N` 無し(`patch-v0.6.0-dev`)は連番 0 とみなす。
 _DEV_TAG_RE = re.compile(r"^patch-v(\d+)\.(\d+)\.(\d+)-dev(?:\.(\d+))?$")
-# dev プレリリースの Release タグ `v{ベース版}-{ビルド番号}-dev.{N}`。
-_DEV_RELEASE_TAG_RE = re.compile(r"^v\d+(?:\.\d+)*-(\d+)-dev\.(\d+)$")
+# dev プレリリースの Release タグ `v{ベース版}-{直近の本番のビルド番号}.{N}`。
+_DEV_RELEASE_TAG_RE = re.compile(r"^v\d+(?:\.\d+)*-(\d+)\.(\d+)$")
+# 一時期の形式 `v{ベース版}-{次版のビルド番号}-dev.{N}`(連番の引き継ぎ用)。
+_DEV_SUFFIX_TAG_RE = re.compile(r"^v\d+(?:\.\d+)*-(\d+)-dev\.(\d+)$")
 # Conventional Commits ヘッダ: `type(scope)!: subject`
 _HEADER_RE = re.compile(r"^(?P<type>[a-zA-Z]+)(?:\([^)]*\))?(?P<bang>!)?:")
 
@@ -175,42 +177,44 @@ def next_version():
     }
 
 
-def dev_tags(version):
-    """version の dev プレリリースタグを {連番: タグ名} で返す(新旧両形式)。
+def dev_tags(version, base):
+    """次版 version(直近の本番は base)の dev タグを {連番: タグ名} で返す。
 
     タグを走査するだけなので、CI では checkout 時に `fetch-tags: true` が必要。
-    新形式はベース版が違っても、ビルド番号が同じなら同じパッチ版とみなす。
-    旧形式の `patch-v{X.Y.Z}-dev`(連番なし)は 0 とみなす。
+    現行形式は base のビルド番号で数える。開発中に次版が 0.10.1 から 0.11.0 に
+    変わっても連番が戻らないようにするため。旧形式は次版で数える
+    (`patch-v{X.Y.Z}-dev` の連番なしは 0 とみなす)。
     """
-    num = build_number(version)
+    num, base_num = build_number(version), build_number(base)
     out = _git(["tag", "--list", f"{TAG_PREFIX}{vstr(version)}-dev*",
-                f"v*-{num}-dev.*"], default="") or ""
+                f"v*-{num}-dev.*", f"v*-{base_num}.*"], default="") or ""
     found = {}
     for line in out.splitlines():
         tag = line.strip()
         old = _DEV_TAG_RE.match(tag)
         if old and tuple(int(x) for x in old.group(1, 2, 3)) == tuple(version):
             found[int(old.group(4) or 0)] = tag
-        new = _DEV_RELEASE_TAG_RE.match(tag)
-        if new and int(new.group(1)) == num:
-            found[int(new.group(2))] = tag
+        for regex, want in ((_DEV_SUFFIX_TAG_RE, num), (_DEV_RELEASE_TAG_RE, base_num)):
+            m = regex.match(tag)
+            if m and int(m.group(1)) == want:
+                found[int(m.group(2))] = tag
     return found
 
 
-def dev_seq(version):
-    """version に対する次の dev プレリリース連番 N を返す(既存タグの最大 + 1)。"""
-    return max(dev_tags(version), default=0) + 1
+def dev_seq(version, base):
+    """次の dev プレリリース連番 N を返す(既存タグの最大 + 1)。"""
+    return max(dev_tags(version, base), default=0) + 1
 
 
-def prev_dev_tag(version):
-    """version の連番が最大の dev タグ名。無ければ None。"""
-    tags = dev_tags(version)
+def prev_dev_tag(version, base):
+    """連番が最大の dev タグ名。無ければ None。"""
+    tags = dev_tags(version, base)
     return tags[max(tags)] if tags else None
 
 
-def dev_release_tag(app_version, version):
-    """次に打つ dev プレリリースの Release タグ `v{ベース版}-{ビルド番号}-dev.{N}`。"""
-    return f"v{app_version}-{build_number(version)}-dev.{dev_seq(version)}"
+def dev_release_tag(app_version, version, base):
+    """次に打つ dev Release タグ `v{ベース版}-{直近の本番のビルド番号}.{N}`。"""
+    return f"v{app_version}-{build_number(base)}.{dev_seq(version, base)}"
 
 
 def build_number(version):
@@ -252,7 +256,7 @@ def format_version(channel="release", app_version=None):
     if channel == "dev":
         # `-dev.N` はセムバーのプレリリース識別子、`+g<sha>` はビルドメタデータ。
         # 0.6.0-dev.2 < 0.6.0 の順序が保たれる。
-        suffix = f"-dev.{dev_seq(info['version'])}+g{short_sha()}"
+        suffix = f"-dev.{dev_seq(info['version'], info['base'])}+g{short_sha()}"
         if is_dirty():
             suffix += ".dirty"
         core += suffix
@@ -286,18 +290,21 @@ def main():
         return
 
     if args.dev_seq:
-        sys.stdout.write(str(dev_seq(next_version()["version"])) + "\n")
+        info = next_version()
+        sys.stdout.write(str(dev_seq(info["version"], info["base"])) + "\n")
         return
 
     if args.dev_tag:
         if not args.app_version:
             ap.error("--dev-tag には --app-version が必要")
-        tag = dev_release_tag(args.app_version, next_version()["version"])
+        info = next_version()
+        tag = dev_release_tag(args.app_version, info["version"], info["base"])
         sys.stdout.write(tag + "\n")
         return
 
     if args.prev_dev_tag:
-        sys.stdout.write((prev_dev_tag(next_version()["version"]) or "") + "\n")
+        info = next_version()
+        sys.stdout.write((prev_dev_tag(info["version"], info["base"]) or "") + "\n")
         return
 
     if args.number_only:
