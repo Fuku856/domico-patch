@@ -332,11 +332,12 @@
   （最後のローカルへの wide 書き込みが `p0` を壊す形も検出する）。レジスタ数が読めないメソッドは対象外。
 - range 形式の呼び出しで遅延値のレジスタが v255 を超える場合も FAIL（注入する `move-result-wide` は v0〜v255 しか指せないため）。
 
-## 11. Domico Menu からチェックイン画面を開く（既定 ON）
+## 11. Domico Menu からチェックイン画面を開く（既定 OFF）
 - 対象: `MainActivity.smali` / `ui/HomeFragment.smali`（`smali_classes4`）、新規
   `module/src/.../patch/PatchOpenCheckin.java` と判定だけの `PatchOpenCheckinRule.java`。
-  設定は `PatchPrefs.openCheckinEnabled`（キー `open_checkin_intent`、**既定 true**）で、
-  下の 2 つの値をまとめてオフにする。
+  設定は `PatchPrefs.openCheckinEnabled`（キー `open_checkin_intent`、**既定 false**）で、
+  下の 2 つの値をまとめて切り替える。オフの間は要求を無視し、通常どおり起動する。
+  設定を一度も切り替えていない端末は、既定が true だった版から更新するとオフになる。
 - **呼び出し方**: 明示コンポーネント `vn.com.bravesoft.androidapp.MainActivity` に
   String extra `domico_patch_open` = `checkin_completed` または `checkin` を付けて起動する。
   `FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK` を付けるのを推奨（起動中の状態に左右されない）。

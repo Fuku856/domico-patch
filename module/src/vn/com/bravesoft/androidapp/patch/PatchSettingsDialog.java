@@ -302,7 +302,7 @@ public final class PatchSettingsDialog {
         addRow(ctx, content,
                 "Domico Menu からチェックイン画面を開く",
                 "Domico Menu から公式のチェックイン画面や完了画面を直接開けるようにします。"
-                        + "時間外にチェックイン画面を開くには「時間外チェックイン」もオンにします。",
+                        + "時間外にチェックイン画面を開くには「時間外チェックイン」もオンにします。（既定オフ）",
                 PatchPrefs.KEY_OPEN_CHECKIN);
         addDarkModeRow(ctx, content);
         addThemeColorRow(ctx, content, header, back, title);
