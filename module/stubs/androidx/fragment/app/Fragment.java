@@ -24,6 +24,10 @@ public class Fragment {
         return false;
     }
 
+    public final boolean isStateSaved() {
+        return false;
+    }
+
     public final boolean isVisible() {
         return false;
     }

@@ -328,6 +328,33 @@
   （最後のローカルへの wide 書き込みが `p0` を壊す形も検出する）。レジスタ数が読めないメソッドは対象外。
 - range 形式の呼び出しで遅延値のレジスタが v255 を超える場合も FAIL（注入する `move-result-wide` は v0〜v255 しか指せないため）。
 
+## 11. チェックイン画面を直接開く（既定 ON）
+- 対象: `MainActivity.smali` / `ui/HomeFragment.smali`（`smali_classes4`）、新規
+  `module/src/.../patch/PatchOpenCheckin.java`。設定は `PatchPrefs.openCheckinEnabled`
+  （キー `open_checkin_intent`、**既定 true**）。
+- **呼び出し方**: 明示コンポーネント `vn.com.bravesoft.androidapp.MainActivity` に
+  String extra `domico_patch_open` = `checkin_completed` を付けて起動する。
+  `FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK` を付けるのを推奨（起動中の状態に左右されない）。
+
+```kotlin
+val intent = Intent()
+    .setClassName("jp.co.kyoritsu.domico", "vn.com.bravesoft.androidapp.MainActivity")
+    .putExtra("domico_patch_open", "checkin_completed")
+    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+```
+
+- **受け取り**: `PatchActivityTracker.onActivityCreated` が要求を取り込む（再生成と履歴からの起動は無視）。
+  フラグなしで起動中のアプリに届いた場合は `onNewIntent` の trampoline がタスクを作り直し、同じ経路を通す。
+- **表示**: `onGetMenuForDaySuccess` の観測ラムダで `setupHomeData` の直後に判定する。
+  `showUIDefault` が渡すキャッシュ値は使わず、サーバー応答だけを見る。
+  `isReserved()`、`getCheckIn() == 1`、`getReservationId() != null` のときに公式の
+  `CheckInCompletedDialog.newInstance(reservationId)` を開く。要求は 30 秒で失効する。
+- **Intent から予約 ID や状態は受け取らない**: 完了画面は食堂で係の人に見せる証明なので、
+  呼び出し側の指定で未チェックインの画面を出せる形にしない。時間外チェックインの E1015 差し替えで
+  端末側だけ成功扱いになった場合も、サーバーは未チェックインを返すため、この入口では開かない。
+- ラムダ連番は版でずれ得るので、`setupObserveModelView$lambda$N(HomeFragment, MenuForDayDTO)` の形で
+  `setupHomeData` を呼ぶものがちょうど 1 つでなければ FAIL。
+
 ## ビルド方式: dex 差し替え（apktool 全体リビルドは使わない）
 apktool で `resources.arsc` / `AndroidManifest.xml` を再エンコードすると、一部端末（Xiaomi/HyperOS 等）が `INSTALL_FAILED_USER_RESTRICTED: Invalid apk` で弾く。そこで **外科的 dex 差し替え** に変更した。
 

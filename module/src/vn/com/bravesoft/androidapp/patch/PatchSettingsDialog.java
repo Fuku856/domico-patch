@@ -299,6 +299,10 @@ public final class PatchSettingsDialog {
                 "起動時間の短縮",
                 "起動画面で更新確認後に入る固定 1 秒の待機を省き、起動を速くします。（通信待ちは短縮されません）",
                 PatchPrefs.KEY_SPLASH_NO_WAIT);
+        addRow(ctx, content,
+                "チェックイン画面を直接開く",
+                "他のアプリからの指示で、チェックイン済みのときに公式のチェックイン完了画面を開きます。",
+                PatchPrefs.KEY_OPEN_CHECKIN);
         addDarkModeRow(ctx, content);
         addThemeColorRow(ctx, content, header, back, title);
         LinearLayout checkinRow = addRow(ctx, content,
