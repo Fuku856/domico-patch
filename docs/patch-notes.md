@@ -328,7 +328,7 @@
   （最後のローカルへの wide 書き込みが `p0` を壊す形も検出する）。レジスタ数が読めないメソッドは対象外。
 - range 形式の呼び出しで遅延値のレジスタが v255 を超える場合も FAIL（注入する `move-result-wide` は v0〜v255 しか指せないため）。
 
-## 11. チェックイン画面を直接開く（既定 ON）
+## 11. Domico Menu からチェックイン完了画面を開く（既定 ON）
 - 対象: `MainActivity.smali` / `ui/HomeFragment.smali`（`smali_classes4`）、新規
   `module/src/.../patch/PatchOpenCheckin.java`。設定は `PatchPrefs.openCheckinEnabled`
   （キー `open_checkin_intent`、**既定 true**）。
