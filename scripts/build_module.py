@@ -82,14 +82,25 @@ def write_javac_argfile(path, args):
 def write_d8_argfile(path, args):
     """d8 用の @argfile を書き、コマンドラインに置く "@path" を返す。
 
-    d8 は 1 行をそのまま 1 引数にする。引用符やエスケープは解釈しない。
+    d8 は 1 行をそのまま 1 引数にする。引用符やエスケープは解釈しないが、
+    空行や行頭 '#' はコメントとして無視されるため、絶対パス等を渡す前提で
+    解釈が変わる行はここで弾く。
     """
-    return _write_lines(path, args)
+    lines = list(args)
+    for a in lines:
+        if not a or a.startswith(("#", "@")):
+            raise ValueError(f"unsupported d8 argfile entry: {a!r}")
+    return _write_lines(path, lines)
 
 
 def _write_lines(path, lines):
+    out = []
+    for line in lines:
+        if "\n" in line or "\r" in line:
+            raise ValueError(f"argfile entry must not contain newline: {line!r}")
+        out.append(line + "\n")
     with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.writelines(line + "\n" for line in lines)
+        f.writelines(out)
     return "@" + path
 
 
@@ -255,7 +266,8 @@ def main():
     ap.add_argument("--build-tools", help="d8 を含む build-tools ディレクトリ")
     args = ap.parse_args()
 
-    work = args.work or os.path.join(ROOT, "work", "module")
+    # 絶対パスに正規化し、相対 --work が '#' 等で始まって d8.args でコメント扱いされるのを防ぐ
+    work = os.path.abspath(args.work) if args.work else os.path.join(ROOT, "work", "module")
     gen_dir = os.path.join(work, "gen")
     stub_classes = os.path.join(work, "stub-classes")
     out_classes = os.path.join(work, "classes")
@@ -263,6 +275,11 @@ def main():
     for d in (gen_dir, stub_classes, out_classes, dex_dir):
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d, exist_ok=True)
+    for name in ("javac-stubs.args", "javac-module.args", "d8.args"):
+        try:
+            os.remove(os.path.join(work, name))
+        except FileNotFoundError:
+            pass
 
     javac = find_javac()
     android_jar = find_android_jar(args.android_jar)

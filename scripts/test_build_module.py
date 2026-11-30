@@ -50,6 +50,17 @@ class ArgfileTests(unittest.TestCase):
             self.write(build_module.write_javac_argfile, ['a"b']), '"a\\"b"\n'
         )
 
+    def test_d8_rejects_comment_flagfile_or_empty_lines(self):
+        for bad in ("#dir/A.class", "@other.args", ""):
+            with self.assertRaises(ValueError):
+                self.write(build_module.write_d8_argfile, [bad])
+
+    def test_rejects_newlines_in_args(self):
+        for writer in (build_module.write_javac_argfile, build_module.write_d8_argfile):
+            for bad in ("a\nb", "a\rb"):
+                with self.assertRaises(ValueError):
+                    self.write(writer, [bad])
+
 
 if __name__ == "__main__":
     unittest.main()
