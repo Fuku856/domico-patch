@@ -11,28 +11,38 @@ import android.widget.Toast;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentManager;
 
+import java.lang.reflect.Method;
+
 import vn.com.bravesoft.androidapp.model.MenuForDayDTO;
 import vn.com.bravesoft.androidapp.ui.CheckInCompletedDialog;
 
 /**
- * Intent の extra で、公式のチェックイン完了画面 ({@code CheckInCompletedDialog}) を直接開く。
+ * Intent の extra で、公式のチェックイン画面や完了画面を直接開く。
  *
- * <p>別アプリ (チェックインを API で送った側) が {@code MainActivity} を
- * {@code domico_patch_open=checkin_completed} 付きで起動すると、ホームが今日の献立を
- * サーバーから取り直したときに完了画面を開く。
+ * <p>別アプリが {@code MainActivity} を {@code domico_patch_open} 付きで起動すると、ホームが
+ * 今日の献立をサーバーから取り直したときに画面を開く。値は 2 つ。
+ * <ul>
+ *   <li>{@code checkin_completed} (チェックインを API で送った後): サーバーが「予約あり・
+ *       チェックイン済み」と返したときだけ完了画面 ({@code CheckInCompletedDialog}) を開く。</li>
+ *   <li>{@code checkin}: 予約があれば、チェックイン済みなら完了画面、未チェックインなら
+ *       ホームのチェックインボタンを押したのと同じ処理を呼ぶ。時間外は設定の
+ *       「時間外チェックイン」がオンのときだけ。</li>
+ * </ul>
  *
- * <p>開くのはサーバーが「予約あり・チェックイン済み」と返したときだけ。予約 ID も状態も
- * Intent からは受け取らない。完了画面は食堂で係の人に見せる証明なので、呼び出し側の
- * 指定で未チェックインの画面を出せる形にはしない。
+ * <p>予約 ID も状態も Intent からは受け取らない。完了画面は食堂で係の人に見せる証明なので、
+ * 呼び出し側の指定で未チェックインの画面を出せる形にはしない。どちらの値でも、Intent だけで
+ * チェックインが送られることはない (送信にはユーザーの操作が要る)。
  */
 public final class PatchOpenCheckin {
 
     static final String EXTRA_OPEN = "domico_patch_open";
     static final String VALUE_CHECKIN_COMPLETED = "checkin_completed";
+    static final String VALUE_CHECKIN = "checkin";
 
     private static final String TAG = "domico-patch";
     private static final String MAIN_ACTIVITY = "vn.com.bravesoft.androidapp.MainActivity";
     private static final String DIALOG_TAG = "CheckInCompletedDialog";
+    private static final String CHECKIN_DIALOG_TAG = "CheckInDialog";
 
     /**
      * 要求の有効時間。未ログインや通信失敗で献立が届かなかった要求が、
@@ -42,6 +52,8 @@ public final class PatchOpenCheckin {
 
     /** 要求の期限 ({@link SystemClock#elapsedRealtime()} 基準)。0 は要求なし。 */
     private static long pendingUntil;
+    /** 要求の値が {@code checkin} か。{@code pendingUntil} が 0 でない間だけ意味を持つ。 */
+    private static boolean pendingWantsScreen;
 
     private PatchOpenCheckin() {
     }
@@ -55,15 +67,21 @@ public final class PatchOpenCheckin {
             if (savedInstanceState != null || !MAIN_ACTIVITY.equals(activity.getClass().getName())) {
                 return;
             }
+            if (!PatchPrefs.openCheckinEnabled) {
+                pendingUntil = 0L;
+                return;
+            }
             Intent intent = activity.getIntent();
             if (!isRequest(intent)
                     || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+                pendingUntil = 0L;
                 return;
             }
+            pendingWantsScreen = VALUE_CHECKIN.equals(intent.getStringExtra(EXTRA_OPEN));
             // 同じ Intent で二度開かないように消費する
             intent.removeExtra(EXTRA_OPEN);
             pendingUntil = SystemClock.elapsedRealtime() + REQUEST_TTL_MS;
-            Log.i(TAG, "open check-in: requested");
+            Log.i(TAG, "open check-in: requested (screen=" + pendingWantsScreen + ")");
         } catch (Throwable t) {
             Log.w(TAG, "open check-in: onActivityCreated failed", t);
         }
@@ -110,32 +128,87 @@ public final class PatchOpenCheckin {
             if (!PatchPrefs.openCheckinEnabled) {
                 return;
             }
-            Integer checkIn = dto.getCheckIn();
             Integer reservationId = dto.getReservationId();
-            if (!dto.isReserved() || checkIn == null || checkIn.intValue() != 1
-                    || reservationId == null) {
-                Context ctx = home.getContext();
-                if (ctx != null) {
-                    Toast.makeText(ctx, "チェックインはまだ完了していません", Toast.LENGTH_LONG).show();
-                }
-                Log.i(TAG, "open check-in: not checked in");
-                return;
+            int action = PatchOpenCheckinRule.decide(pendingWantsScreen, dto.isReserved(),
+                    reservationId, dto.getCheckIn(), dto.isCheckInTime(),
+                    PatchPrefs.checkinEnabled,
+                    reservationId != null
+                            && PatchNotify.isAwaitingResultOf(reservationId.intValue()));
+            switch (action) {
+                case PatchOpenCheckinRule.SHOW_COMPLETED:
+                    showCompleted(home, reservationId.intValue());
+                    break;
+                case PatchOpenCheckinRule.PRESS_BUTTON:
+                    pressCheckInButton(home, dto);
+                    break;
+                case PatchOpenCheckinRule.NOT_RESERVED:
+                    toast(home, "この食事は予約されていません");
+                    break;
+                case PatchOpenCheckinRule.NOT_COMPLETED:
+                    toast(home, "チェックインはまだ完了していません");
+                    break;
+                case PatchOpenCheckinRule.AUTO_SENT:
+                    toast(home, "自動チェックインを送信しました。結果を確認しています");
+                    break;
+                case PatchOpenCheckinRule.OUT_OF_TIME_OFF:
+                    toast(home, "時間外チェックインがオフになっています");
+                    break;
+                default:
+                    toast(home, "チェックインできる状態ではありません");
+                    break;
             }
-            FragmentManager fm = home.getChildFragmentManager();
-            if (fm.findFragmentByTag(DIALOG_TAG) != null) {
-                return;
-            }
-            CheckInCompletedDialog.Companion
-                    .newInstance(reservationId.intValue())
-                    .show(fm, DIALOG_TAG);
-            Log.i(TAG, "open check-in: dialog shown");
         } catch (Throwable t) {
             // 公式のホーム描画の途中なので、失敗しても止めない
             Log.w(TAG, "open check-in: onMenuForDay failed", t);
         }
     }
 
+    private static void showCompleted(Fragment home, int reservationId) {
+        FragmentManager fm = home.getChildFragmentManager();
+        if (fm.findFragmentByTag(DIALOG_TAG) != null) {
+            return;
+        }
+        CheckInCompletedDialog.Companion
+                .newInstance(reservationId)
+                .show(fm, DIALOG_TAG);
+        Log.i(TAG, "open check-in: completed dialog shown");
+    }
+
+    /**
+     * ホームのチェックインボタンと同じ {@code HomeFragment.checkInAction} を呼ぶ。
+     * 時間内なら公式の {@code CheckInDialog} が、成功後に完了画面へ進むコールバック付きで開く。
+     * 時間外はパッチが入れた確認ゲート ({@code PatchCheckIn.confirmOutOfTime}) を通る。
+     * private なので反射で呼ぶ。メソッドがあることはビルド時に patch_smali.py が確かめる。
+     */
+    private static void pressCheckInButton(Fragment home, MenuForDayDTO dto) {
+        if (home.getChildFragmentManager().findFragmentByTag(CHECKIN_DIALOG_TAG) != null) {
+            return;
+        }
+        try {
+            Method action = home.getClass().getDeclaredMethod("checkInAction", MenuForDayDTO.class);
+            action.setAccessible(true);
+            action.invoke(home, dto);
+            Log.i(TAG, "open check-in: check-in action invoked");
+        } catch (Throwable t) {
+            // 黙って終わると、利用者には設定の問題か不具合か分からない
+            Log.w(TAG, "open check-in: check-in action failed", t);
+            toast(home, "チェックイン画面を開けませんでした");
+        }
+    }
+
+    private static void toast(Fragment home, String message) {
+        Context ctx = home.getContext();
+        if (ctx != null) {
+            Toast.makeText(ctx, message, Toast.LENGTH_LONG).show();
+        }
+        Log.i(TAG, "open check-in: " + message);
+    }
+
     private static boolean isRequest(Intent intent) {
-        return intent != null && VALUE_CHECKIN_COMPLETED.equals(intent.getStringExtra(EXTRA_OPEN));
+        if (intent == null) {
+            return false;
+        }
+        String value = intent.getStringExtra(EXTRA_OPEN);
+        return VALUE_CHECKIN_COMPLETED.equals(value) || VALUE_CHECKIN.equals(value);
     }
 }

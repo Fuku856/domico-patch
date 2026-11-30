@@ -10,7 +10,7 @@ import android.content.SharedPreferences;
  * {@code sget-boolean} で直接読まれる。フィールド名・型を変えると
  * classes4 側の参照が解決できなくなるので注意。
  *
- * <p>既定値は「パッチ有効」側に倒してあるため、{@link #load(Context)} が
+ * <p>フィールドの初期値は {@link #defaultOf(String)} と揃えてあるため、{@link #load(Context)} が
  * 走る前でもトグル未設定時と同じ挙動になる。
  */
 public final class PatchPrefs {
@@ -39,8 +39,8 @@ public final class PatchPrefs {
     public static volatile boolean forceUpdateSkip = true;
     /** 起動画面の固定待機 (公式 1000ms) を 0ms にするか。 */
     public static volatile boolean splashNoWait = true;
-    /** Intent の extra でチェックイン完了画面を開く要求を受け付けるか。 */
-    public static volatile boolean openCheckinEnabled = true;
+    /** Intent の extra でチェックイン画面・完了画面を開く要求を受け付けるか。既定はオフ。 */
+    public static volatile boolean openCheckinEnabled;
     public static volatile boolean checkinEnabled;
     public static volatile boolean autoCheckinEnabled;
     /** 0=オフ / 1=端末設定に従う / 2=常にダーク。既定はオフ。 */
@@ -60,11 +60,12 @@ public final class PatchPrefs {
     }
 
     /**
-     * キーごとの既定値。裏機能 (時間外チェックイン / 自動チェックイン) と
-     * デバッグ用の push ログだけ既定 OFF、他 (強制更新スキップ含む) は既定 ON。
+     * キーごとの既定値。裏機能 (時間外チェックイン / 自動チェックイン)、他アプリから画面を開く要求の
+     * 受け付け、デバッグ用の push ログは既定 OFF、他 (強制更新スキップ含む) は既定 ON。
      */
     public static boolean defaultOf(String key) {
-        return !(KEY_CHECKIN.equals(key)
+        return !(KEY_OPEN_CHECKIN.equals(key)
+                || KEY_CHECKIN.equals(key)
                 || KEY_AUTO_CHECKIN.equals(key)
                 || KEY_PUSH_DEBUG.equals(key));
     }
