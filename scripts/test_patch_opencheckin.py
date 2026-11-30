@@ -142,9 +142,20 @@ HARNESS = """\
 package vn.com.bravesoft.androidapp.patch;
 
 public final class Harness {
+    private static String nameOf(int r) {
+        switch (r) {
+            case PatchOpenCheckinRule.NOT_RESERVED: return "NOT_RESERVED";
+            case PatchOpenCheckinRule.SHOW_COMPLETED: return "SHOW_COMPLETED";
+            case PatchOpenCheckinRule.NOT_COMPLETED: return "NOT_COMPLETED";
+            case PatchOpenCheckinRule.PRESS_BUTTON: return "PRESS_BUTTON";
+            case PatchOpenCheckinRule.OUT_OF_TIME_OFF: return "OUT_OF_TIME_OFF";
+            case PatchOpenCheckinRule.UNAVAILABLE: return "UNAVAILABLE";
+            case PatchOpenCheckinRule.AUTO_SENT: return "AUTO_SENT";
+            default: throw new AssertionError("unexpected result: " + r);
+        }
+    }
+
     public static void main(String[] args) {
-        String[] names = {null, "NOT_RESERVED", "SHOW_COMPLETED", "NOT_COMPLETED",
-                "PRESS_BUTTON", "OUT_OF_TIME_OFF", "UNAVAILABLE", "AUTO_SENT"};
         boolean[] bools = {false, true};
         Integer[] ids = {null, 10};
         Integer[] states = {null, 0, 1, 2};
@@ -158,7 +169,7 @@ public final class Harness {
             int r = PatchOpenCheckinRule.decide(
                     screen, reserved, id, state, inTime, outOfTime, autoSent);
             System.out.println(screen + " " + reserved + " " + id + " " + state + " "
-                    + inTime + " " + outOfTime + " " + autoSent + " " + names[r]);
+                    + inTime + " " + outOfTime + " " + autoSent + " " + nameOf(r));
         }
     }
 }
@@ -227,7 +238,9 @@ class PatchOpenCheckinRuleTests(unittest.TestCase):
             self.results(True, state=0, in_time=False, out_of_time=False, **have),
             {"OUT_OF_TIME_OFF"})
         for state in (None, 2):
-            self.assertEqual(self.results(True, state=state, **have), {"UNAVAILABLE"})
+            self.assertEqual(
+                self.results(True, reserved=True, rid=10, state=state),
+                {"UNAVAILABLE"})
 
     def test_screen_value_right_after_auto_send(self):
         # 自動送信した直後は、時間や設定に関係なくチェックイン画面を開かない

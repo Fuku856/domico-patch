@@ -67,9 +67,14 @@ public final class PatchOpenCheckin {
             if (savedInstanceState != null || !MAIN_ACTIVITY.equals(activity.getClass().getName())) {
                 return;
             }
+            if (!PatchPrefs.openCheckinEnabled) {
+                pendingUntil = 0L;
+                return;
+            }
             Intent intent = activity.getIntent();
             if (!isRequest(intent)
                     || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+                pendingUntil = 0L;
                 return;
             }
             pendingWantsScreen = VALUE_CHECKIN.equals(intent.getStringExtra(EXTRA_OPEN));
