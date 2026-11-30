@@ -144,7 +144,7 @@ package vn.com.bravesoft.androidapp.patch;
 public final class Harness {
     public static void main(String[] args) {
         String[] names = {null, "NOT_RESERVED", "SHOW_COMPLETED", "NOT_COMPLETED",
-                "PRESS_BUTTON", "OUT_OF_TIME_OFF", "UNAVAILABLE"};
+                "PRESS_BUTTON", "OUT_OF_TIME_OFF", "UNAVAILABLE", "AUTO_SENT"};
         boolean[] bools = {false, true};
         Integer[] ids = {null, 10};
         Integer[] states = {null, 0, 1, 2};
@@ -153,10 +153,12 @@ public final class Harness {
         for (Integer id : ids)
         for (Integer state : states)
         for (boolean inTime : bools)
-        for (boolean outOfTime : bools) {
-            int r = PatchOpenCheckinRule.decide(screen, reserved, id, state, inTime, outOfTime);
+        for (boolean outOfTime : bools)
+        for (boolean autoSent : bools) {
+            int r = PatchOpenCheckinRule.decide(
+                    screen, reserved, id, state, inTime, outOfTime, autoSent);
             System.out.println(screen + " " + reserved + " " + id + " " + state + " "
-                    + inTime + " " + outOfTime + " " + names[r]);
+                    + inTime + " " + outOfTime + " " + autoSent + " " + names[r]);
         }
     }
 }
@@ -195,9 +197,9 @@ class PatchOpenCheckinRuleTests(unittest.TestCase):
 
     def results(self, screen, **want):
         """条件に合う行の結果の集合。指定しない引数は全通り。"""
-        keys = ("reserved", "rid", "state", "in_time", "out_of_time")
+        keys = ("reserved", "rid", "state", "in_time", "out_of_time", "auto_sent")
         found = {
-            row[6] for row in self.rows
+            row[-1] for row in self.rows
             if row[0] is screen
             and all(row[1 + keys.index(k)] == v for k, v in want.items())
         }
@@ -205,9 +207,9 @@ class PatchOpenCheckinRuleTests(unittest.TestCase):
         return found
 
     def test_completed_value_opens_only_checked_in_reservation(self):
-        shown = {row[1:4] for row in self.rows if not row[0] and row[6] == "SHOW_COMPLETED"}
+        shown = {row[1:4] for row in self.rows if not row[0] and row[-1] == "SHOW_COMPLETED"}
         self.assertEqual(shown, {(True, 10, 1)})
-        self.assertEqual({row[6] for row in self.rows if not row[0]},
+        self.assertEqual({row[-1] for row in self.rows if not row[0]},
                          {"SHOW_COMPLETED", "NOT_COMPLETED"})
 
     def test_screen_value_without_reservation(self):
@@ -215,7 +217,7 @@ class PatchOpenCheckinRuleTests(unittest.TestCase):
         self.assertEqual(self.results(True, rid=None), {"NOT_RESERVED"})
 
     def test_screen_value_with_reservation(self):
-        have = {"reserved": True, "rid": 10}
+        have = {"reserved": True, "rid": 10, "auto_sent": False}
         self.assertEqual(self.results(True, state=1, **have), {"SHOW_COMPLETED"})
         self.assertEqual(self.results(True, state=0, in_time=True, **have), {"PRESS_BUTTON"})
         self.assertEqual(
@@ -226,6 +228,27 @@ class PatchOpenCheckinRuleTests(unittest.TestCase):
             {"OUT_OF_TIME_OFF"})
         for state in (None, 2):
             self.assertEqual(self.results(True, state=state, **have), {"UNAVAILABLE"})
+
+    def test_screen_value_right_after_auto_send(self):
+        # 自動送信した直後は、時間や設定に関係なくチェックイン画面を開かない
+        sent = {"reserved": True, "rid": 10, "auto_sent": True}
+        self.assertEqual(self.results(True, state=0, **sent), {"AUTO_SENT"})
+        # サーバーがチェックイン済みを返したら完了画面
+        self.assertEqual(self.results(True, state=1, **sent), {"SHOW_COMPLETED"})
+
+class PatchAutoCheckinRebindTests(unittest.TestCase):
+    def test_check_and_fire_rebinds_polling_target(self):
+        path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "patch_assets",
+            "vn", "com", "bravesoft", "androidapp", "patch", "PatchAutoCheckin.smali")
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        start = next(i for i, ln in enumerate(lines)
+                     if ln.startswith(".method public static checkAndFire("))
+        end = next(i for i in range(start, len(lines)) if lines[i] == ".end method")
+        calls = [ln for ln in lines[start:end] if "->rebind(" in ln]
+        # 保留ありと、送信後の結果確認待ちの 2 経路
+        self.assertEqual(len(calls), 2)
 
 
 if __name__ == "__main__":

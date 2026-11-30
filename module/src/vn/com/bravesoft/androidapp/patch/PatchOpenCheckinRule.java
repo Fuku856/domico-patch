@@ -20,6 +20,8 @@ final class PatchOpenCheckinRule {
     static final int OUT_OF_TIME_OFF = 5;
     /** 予約はあるが、公式のボタンも何もしない状態。 */
     static final int UNAVAILABLE = 6;
+    /** 自動チェックインを送信したばかりで、結果を確認中。 */
+    static final int AUTO_SENT = 7;
 
     private PatchOpenCheckinRule() {
     }
@@ -27,9 +29,10 @@ final class PatchOpenCheckinRule {
     /**
      * @param wantScreen true は {@code checkin}、false は {@code checkin_completed}
      * @param outOfTimeEnabled 設定の「時間外チェックイン」
+     * @param autoSent この予約を自動チェックインが送信し、結果を確認中
      */
     static int decide(boolean wantScreen, boolean reserved, Integer reservationId, Integer checkIn,
-            boolean checkInTime, boolean outOfTimeEnabled) {
+            boolean checkInTime, boolean outOfTimeEnabled, boolean autoSent) {
         boolean hasReservation = reserved && reservationId != null;
         boolean checkedIn = checkIn != null && checkIn.intValue() == 1;
         if (!wantScreen) {
@@ -44,6 +47,11 @@ final class PatchOpenCheckinRule {
         // 公式の checkInAction も、チェックイン画面を開くのは checkIn が 0 のときだけ
         if (checkIn == null || checkIn.intValue() != 0) {
             return UNAVAILABLE;
+        }
+        // 自動送信はこの献立応答の処理中に走る (showUICheckIn) ので、checkIn はまだ 0。
+        // ここで開くと同じ予約をもう一度送らせてしまう
+        if (autoSent) {
+            return AUTO_SENT;
         }
         // 公式の checkInAction は時間を見ない (時間外はボタンの無効化で塞いでいる) ので、
         // ここで止めないと設定がオフでもチェックイン画面が開く

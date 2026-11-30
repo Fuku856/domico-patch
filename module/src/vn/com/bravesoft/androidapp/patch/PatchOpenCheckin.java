@@ -126,7 +126,9 @@ public final class PatchOpenCheckin {
             Integer reservationId = dto.getReservationId();
             int action = PatchOpenCheckinRule.decide(pendingWantsScreen, dto.isReserved(),
                     reservationId, dto.getCheckIn(), dto.isCheckInTime(),
-                    PatchPrefs.checkinEnabled);
+                    PatchPrefs.checkinEnabled,
+                    reservationId != null
+                            && PatchNotify.isAwaitingResultOf(reservationId.intValue()));
             switch (action) {
                 case PatchOpenCheckinRule.SHOW_COMPLETED:
                     showCompleted(home, reservationId.intValue());
@@ -139,6 +141,9 @@ public final class PatchOpenCheckin {
                     break;
                 case PatchOpenCheckinRule.NOT_COMPLETED:
                     toast(home, "チェックインはまだ完了していません");
+                    break;
+                case PatchOpenCheckinRule.AUTO_SENT:
+                    toast(home, "自動チェックインを送信しました。結果を確認しています");
                     break;
                 case PatchOpenCheckinRule.OUT_OF_TIME_OFF:
                     toast(home, "時間外チェックインがオフになっています");
@@ -170,14 +175,20 @@ public final class PatchOpenCheckin {
      * 時間外はパッチが入れた確認ゲート ({@code PatchCheckIn.confirmOutOfTime}) を通る。
      * private なので反射で呼ぶ。メソッドがあることはビルド時に patch_smali.py が確かめる。
      */
-    private static void pressCheckInButton(Fragment home, MenuForDayDTO dto) throws Exception {
+    private static void pressCheckInButton(Fragment home, MenuForDayDTO dto) {
         if (home.getChildFragmentManager().findFragmentByTag(CHECKIN_DIALOG_TAG) != null) {
             return;
         }
-        Method action = home.getClass().getDeclaredMethod("checkInAction", MenuForDayDTO.class);
-        action.setAccessible(true);
-        action.invoke(home, dto);
-        Log.i(TAG, "open check-in: check-in action invoked");
+        try {
+            Method action = home.getClass().getDeclaredMethod("checkInAction", MenuForDayDTO.class);
+            action.setAccessible(true);
+            action.invoke(home, dto);
+            Log.i(TAG, "open check-in: check-in action invoked");
+        } catch (Throwable t) {
+            // 黙って終わると、利用者には設定の問題か不具合か分からない
+            Log.w(TAG, "open check-in: check-in action failed", t);
+            toast(home, "チェックイン画面を開けませんでした");
+        }
     }
 
     private static void toast(Fragment home, String message) {

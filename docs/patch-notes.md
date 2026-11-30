@@ -140,12 +140,16 @@
   （＝サーバーに正規のチェックインとして記録される）。
 - **停止条件**（`clearPending()` が呼ばれ以後ポーリング打ち切り）: (a) 対象予約が既にチェックイン済み
   (`getCheckIn()!=0`)、(b) 保留中の予約IDと一致しない、(c) `autoCheckinEnabled` が OFF になった、
-  (d) `Fragment.isAdded()==false`（画面遷移・アプリ終了等で `HomeFragment` が破棄）、
-  (e) 親フラグ `checkinEnabled`（時間外チェックイン本体）が OFF になった。(e) は `run()`/
+  (d) 親フラグ `checkinEnabled`（時間外チェックイン本体）が OFF になった。(d) は `run()`/
   `checkAndFire()` 双方が毎回再チェックし、検知した時点で即座に `clearPending()` を呼んで保留を破棄する
   （親を OFF にした後も保留中ジョブがバックグラウンドで生き続け、次の時間内到達時に無断でチェックインが
-  発火することを防ぐ）。`pendingFragment` は `WeakReference` 保持のため、`HomeFragment` インスタンスが
-  GC されると保留も暗黙に消える（次にホーム画面を開くと再度 `showUICheckIn`→ボタン押下からやり直しになる）。
+  発火することを防ぐ）。((a) と (b) は `isCheckInTime()==true` の応答でだけ判定する。)
+- **画面が作り直された場合**: `HomeFragment` が破棄されても保留（予約ID）は static に残る。
+  `pendingFragment` は `WeakReference` で、古い Fragment は `isAdded()==false` のため取り直せず、
+  GC されるとポーリングが止まる。そこで `checkAndFire()` は、渡された Fragment が `pendingFragment`
+  と違えば張り替えてポーリングを再開する（送信後の結果確認待ちも同じ）。§11 の Intent で開くと
+  タスクを作り直すので、これがないと自動送信が走らないことがある。新しいホームが対象の予約の
+  チェックイン欄を一度も表示しない場合と、プロセスが終了した場合は、保留は引き継がれない。
 - **結果のシステム通知**: 自動送信が発火しても `CheckInDialog`/`CheckInCompletedDialog` は一切開かれない。
   発火自体はアプリ前面時にしか起きない（`HomeFragment.setupObserveModelView` が **Fragment 自身**を
   `LifecycleOwner` にして observe しているため、STARTED 未満では `showUICheckIn` が呼ばれない）が、
@@ -354,9 +358,12 @@ val intent = Intent()
   1. `!isReserved()` か `getReservationId() == null`: トースト「この食事は予約されていません」。
   2. `getCheckIn() == 1`: `checkin_completed` と同じ完了画面。
   3. `getCheckIn()` が 0 でも 1 でもない: 公式のボタンも何もしないので、トーストだけ。
-  4. `isCheckInTime()` か `PatchPrefs.checkinEnabled`: ホームのボタンと同じ
-     `HomeFragment.checkInAction(dto)` を呼ぶ。
-  5. それ以外（時間外で時間外チェックインがオフ）: トースト「時間外チェックインがオフになっています」。
+  4. この予約を自動送信（§6）して結果を確認中: トーストだけ。自動送信は同じ献立応答の処理中に
+     走るので `getCheckIn()` はまだ 0 で、ここで開くと二度送らせてしまう。
+  5. `isCheckInTime()` か `PatchPrefs.checkinEnabled`: ホームのボタンと同じ
+     `HomeFragment.checkInAction(dto)` を呼ぶ。呼び出しに失敗したら
+     トースト「チェックイン画面を開けませんでした」。
+  6. それ以外（時間外で時間外チェックインがオフ）: トースト「時間外チェックインがオフになっています」。
      `checkInAction` 自体は時間を見ないので、呼ぶ前にここで止める。
 - **`checkInAction` を呼ぶ理由**: `CheckInDialog.newInstance(dto)` を直接開くだけだと成功時の
   コールバックが付かず、送信後に完了画面へ進まず、ホームも取り直さない。`checkInAction` を通せば、
@@ -369,7 +376,8 @@ val intent = Intent()
 - **Intent から予約 ID や状態は受け取らない**: 完了画面は食堂で係の人に見せる証明なので、
   呼び出し側の指定で未チェックインの画面を出せる形にしない。時間外チェックインの E1015 差し替えで
   端末側だけ成功扱いになった場合も、サーバーは未チェックインを返すため、この入口から完了画面は開き直せない。
-  `MainActivity` は exported なのでどのアプリからでも要求できるが、Intent だけでは送信されない。
+  `MainActivity` は exported なのでどのアプリからでも要求できるが、Intent だけでは送信されない
+  （ユーザーが予約済みの自動送信は、ホームの取り直しをきっかけに走ることがある）。
 - ラムダ連番は版でずれ得るので、`setupObserveModelView$lambda$N(HomeFragment, MenuForDayDTO)` の形で
   `setupHomeData` を呼ぶものがちょうど 1 つでなければ FAIL。
 
