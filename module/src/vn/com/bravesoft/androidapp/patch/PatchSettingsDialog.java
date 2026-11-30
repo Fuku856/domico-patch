@@ -300,8 +300,9 @@ public final class PatchSettingsDialog {
                 "起動画面で更新確認後に入る固定 1 秒の待機を省き、起動を速くします。（通信待ちは短縮されません）",
                 PatchPrefs.KEY_SPLASH_NO_WAIT);
         addRow(ctx, content,
-                "Domico Menu からチェックイン完了画面を開く",
-                "Domico Menu でチェックインした後、公式の完了画面を直接開けるようにします。未チェックインのときは開きません。",
+                "Domico Menu からチェックイン画面を開く",
+                "Domico Menu から公式のチェックイン画面や完了画面を直接開けるようにします。"
+                        + "時間外にチェックイン画面を開くには「時間外チェックイン」もオンにします。",
                 PatchPrefs.KEY_OPEN_CHECKIN);
         addDarkModeRow(ctx, content);
         addThemeColorRow(ctx, content, header, back, title);

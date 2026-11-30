@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""patch_smali.patch_opencheckin_intent / patch_opencheckin_menu の単体テスト。"""
+"""patch_smali.patch_opencheckin_intent / patch_opencheckin_menu と PatchOpenCheckinRule の単体テスト。"""
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -42,6 +44,15 @@ def observer(name):
 """
 
 
+CHECKIN_ACTION = f"""\
+.method private final checkInAction({DTO})V
+    .registers 4
+
+    return-void
+.end method
+
+"""
+
 # showUIDefault はキャッシュ値を setupHomeData へ渡すので、対象にしてはいけない
 SAMPLE_HOME = f"""\
 .class public final {HOME}
@@ -54,7 +65,7 @@ SAMPLE_HOME = f"""\
     return-void
 .end method
 
-""" + observer("setupObserveModelView$lambda$6")
+""" + CHECKIN_ACTION + observer("setupObserveModelView$lambda$6")
 
 
 class PatchOpenCheckinTests(unittest.TestCase):
@@ -106,12 +117,115 @@ class PatchOpenCheckinTests(unittest.TestCase):
             self.assertFalse(first[0])
             self.assertEqual(out, src)
 
+    def test_menu_fails_without_check_in_action(self):
+        # PatchOpenCheckin が反射で呼ぶメソッドがない版は、ビルドで落とす
+        src = SAMPLE_HOME.replace("checkInAction", "renamed")
+        first, _second, out = self._run(
+            patch_smali.patch_opencheckin_menu, patch_smali.REL_HOME, src)
+        self.assertFalse(first[0])
+        self.assertEqual(out, src)
+
     def test_new_intent_fails_without_anchor(self):
         src = SAMPLE_MAIN.replace("invoke-super", "invoke-virtual")
         first, _second, out = self._run(
             patch_smali.patch_opencheckin_intent, patch_smali.REL_MAINACTIVITY, src)
         self.assertFalse(first[0])
         self.assertEqual(out, src)
+
+RULE_JAVA = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "module", "src", "vn", "com", "bravesoft", "androidapp", "patch",
+    "PatchOpenCheckinRule.java")
+
+# 全組み合わせを 1 行ずつ出す。列は decide の引数と、結果の定数名。
+HARNESS = """\
+package vn.com.bravesoft.androidapp.patch;
+
+public final class Harness {
+    public static void main(String[] args) {
+        String[] names = {null, "NOT_RESERVED", "SHOW_COMPLETED", "NOT_COMPLETED",
+                "PRESS_BUTTON", "OUT_OF_TIME_OFF", "UNAVAILABLE"};
+        boolean[] bools = {false, true};
+        Integer[] ids = {null, 10};
+        Integer[] states = {null, 0, 1, 2};
+        for (boolean screen : bools)
+        for (boolean reserved : bools)
+        for (Integer id : ids)
+        for (Integer state : states)
+        for (boolean inTime : bools)
+        for (boolean outOfTime : bools) {
+            int r = PatchOpenCheckinRule.decide(screen, reserved, id, state, inTime, outOfTime);
+            System.out.println(screen + " " + reserved + " " + id + " " + state + " "
+                    + inTime + " " + outOfTime + " " + names[r]);
+        }
+    }
+}
+"""
+
+
+def find_tool(name):
+    home = os.environ.get("JAVA_HOME")
+    if home:
+        path = os.path.join(home, "bin", name + (".exe" if os.name == "nt" else ""))
+        if os.path.isfile(path):
+            return path
+    return shutil.which(name)
+
+
+@unittest.skipUnless(find_tool("javac") and find_tool("java"), "JDK がない")
+class PatchOpenCheckinRuleTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as work:
+            harness = os.path.join(work, "Harness.java")
+            with open(harness, "w", encoding="utf-8") as f:
+                f.write(HARNESS)
+            subprocess.run(
+                [find_tool("javac"), "-encoding", "UTF-8", "-d", work, RULE_JAVA, harness],
+                check=True)
+            out = subprocess.run(
+                [find_tool("java"), "-cp", work, "vn.com.bravesoft.androidapp.patch.Harness"],
+                check=True, capture_output=True, text=True).stdout
+        parse = {"true": True, "false": False, "null": None}
+        cls.rows = []
+        for line in out.splitlines():
+            *args, result = line.split()
+            cls.rows.append(
+                tuple(parse[a] if a in parse else int(a) for a in args) + (result,))
+
+    def results(self, screen, **want):
+        """条件に合う行の結果の集合。指定しない引数は全通り。"""
+        keys = ("reserved", "rid", "state", "in_time", "out_of_time")
+        found = {
+            row[6] for row in self.rows
+            if row[0] is screen
+            and all(row[1 + keys.index(k)] == v for k, v in want.items())
+        }
+        self.assertTrue(found, want)
+        return found
+
+    def test_completed_value_opens_only_checked_in_reservation(self):
+        shown = {row[1:4] for row in self.rows if not row[0] and row[6] == "SHOW_COMPLETED"}
+        self.assertEqual(shown, {(True, 10, 1)})
+        self.assertEqual({row[6] for row in self.rows if not row[0]},
+                         {"SHOW_COMPLETED", "NOT_COMPLETED"})
+
+    def test_screen_value_without_reservation(self):
+        self.assertEqual(self.results(True, reserved=False), {"NOT_RESERVED"})
+        self.assertEqual(self.results(True, rid=None), {"NOT_RESERVED"})
+
+    def test_screen_value_with_reservation(self):
+        have = {"reserved": True, "rid": 10}
+        self.assertEqual(self.results(True, state=1, **have), {"SHOW_COMPLETED"})
+        self.assertEqual(self.results(True, state=0, in_time=True, **have), {"PRESS_BUTTON"})
+        self.assertEqual(
+            self.results(True, state=0, in_time=False, out_of_time=True, **have),
+            {"PRESS_BUTTON"})
+        self.assertEqual(
+            self.results(True, state=0, in_time=False, out_of_time=False, **have),
+            {"OUT_OF_TIME_OFF"})
+        for state in (None, 2):
+            self.assertEqual(self.results(True, state=state, **have), {"UNAVAILABLE"})
 
 
 if __name__ == "__main__":

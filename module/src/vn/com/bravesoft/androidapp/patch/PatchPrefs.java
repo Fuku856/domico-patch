@@ -39,7 +39,7 @@ public final class PatchPrefs {
     public static volatile boolean forceUpdateSkip = true;
     /** 起動画面の固定待機 (公式 1000ms) を 0ms にするか。 */
     public static volatile boolean splashNoWait = true;
-    /** Intent の extra でチェックイン完了画面を開く要求を受け付けるか。 */
+    /** Intent の extra でチェックイン画面・完了画面を開く要求を受け付けるか。 */
     public static volatile boolean openCheckinEnabled = true;
     public static volatile boolean checkinEnabled;
     public static volatile boolean autoCheckinEnabled;

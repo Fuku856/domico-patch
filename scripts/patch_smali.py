@@ -36,9 +36,10 @@ Domico 非公式パッチ群の smali 適用スクリプト。
   15. 同上(NoticeFragment): タブ色を PatchThemeColor.applyNoticeTabs で合わせる。
   16. 起動時間の短縮(SplashFragment): 更新確認後の handler.postDelayed(runnable, 1000L)
      の遅延値を PatchSplash.delay で差し替え、PatchPrefs.splashNoWait のとき 0 にする。
-  17. チェックイン完了画面を直接開く(MainActivity.onNewIntent / HomeFragment の
+  17. チェックイン画面を直接開く(MainActivity.onNewIntent / HomeFragment の
      献立応答の観測ラムダ): PatchOpenCheckin を呼び、Intent の extra で要求されて
-     いてサーバーがチェックイン済みと返したときに公式の完了画面を開く。
+     いるとき、サーバー応答に応じて公式の完了画面を開くか、ホームの
+     checkInAction (反射で呼ぶので、存在をここで確かめる) を呼ぶ。
 
 番号は本ファイル内の節番号("# ---- patch N")で、README / docs/patch-notes.md の
 見出し番号とは独立している(各文書は機能の並びで番号を振る)。
@@ -1281,7 +1282,7 @@ def patch_splash(base_dir, check_only):
     return True, True, f"gated {len(anchors)} splash postDelayed call(s)"
 
 
-# ---- patch 17: open the check-in completed screen from an intent ------------
+# ---- patch 17: open the check-in screens from an intent ---------------------
 
 PKG_OPENCHECKIN = "Lvn/com/bravesoft/androidapp/patch/PatchOpenCheckin;"
 SUPER_ONNEWINTENT_RE = re.compile(
@@ -1336,6 +1337,10 @@ def patch_opencheckin_menu(base_dir, check_only):
     lines = read_lines(path)
     if M_OPENCHECKIN_MENU in "".join(lines):
         return True, False, "already patched - skipped"
+    # PatchOpenCheckin が反射で呼ぶ。名前や引数が変わると実行時まで気付けないので落とす
+    sig = ".method private final checkInAction(" + DTO_DESC + ")V"
+    if method_bounds(lines, sig)[0] is None:
+        return False, False, "checkInAction(MenuForDayDTO) not found"
 
     anchors = []  # (line_idx, indent)
     in_observer = False

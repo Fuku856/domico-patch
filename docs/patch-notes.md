@@ -328,12 +328,13 @@
   （最後のローカルへの wide 書き込みが `p0` を壊す形も検出する）。レジスタ数が読めないメソッドは対象外。
 - range 形式の呼び出しで遅延値のレジスタが v255 を超える場合も FAIL（注入する `move-result-wide` は v0〜v255 しか指せないため）。
 
-## 11. Domico Menu からチェックイン完了画面を開く（既定 ON）
+## 11. Domico Menu からチェックイン画面を開く（既定 ON）
 - 対象: `MainActivity.smali` / `ui/HomeFragment.smali`（`smali_classes4`）、新規
-  `module/src/.../patch/PatchOpenCheckin.java`。設定は `PatchPrefs.openCheckinEnabled`
-  （キー `open_checkin_intent`、**既定 true**）。
+  `module/src/.../patch/PatchOpenCheckin.java` と判定だけの `PatchOpenCheckinRule.java`。
+  設定は `PatchPrefs.openCheckinEnabled`（キー `open_checkin_intent`、**既定 true**）で、
+  下の 2 つの値をまとめてオフにする。
 - **呼び出し方**: 明示コンポーネント `vn.com.bravesoft.androidapp.MainActivity` に
-  String extra `domico_patch_open` = `checkin_completed` を付けて起動する。
+  String extra `domico_patch_open` = `checkin_completed` または `checkin` を付けて起動する。
   `FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK` を付けるのを推奨（起動中の状態に左右されない）。
 
 ```kotlin
@@ -346,12 +347,29 @@ val intent = Intent()
 - **受け取り**: `PatchActivityTracker.onActivityCreated` が要求を取り込む（再生成と履歴からの起動は無視）。
   フラグなしで起動中のアプリに届いた場合は `onNewIntent` の trampoline がタスクを作り直し、同じ経路を通す。
 - **表示**: `onGetMenuForDaySuccess` の観測ラムダで `setupHomeData` の直後に判定する。
-  `showUIDefault` が渡すキャッシュ値は使わず、サーバー応答だけを見る。
-  `isReserved()`、`getCheckIn() == 1`、`getReservationId() != null` のときに公式の
-  `CheckInCompletedDialog.newInstance(reservationId)` を開く。要求は 30 秒で失効する。
+  `showUIDefault` が渡すキャッシュ値は使わず、サーバー応答だけを見る。要求は 30 秒で失効する。
+- **`checkin_completed`**: `isReserved()`、`getCheckIn() == 1`、`getReservationId() != null` のときに
+  公式の `CheckInCompletedDialog.newInstance(reservationId)` を開く。それ以外はトーストだけ。
+- **`checkin`**（上から順に判定）:
+  1. `!isReserved()` か `getReservationId() == null`: トースト「この食事は予約されていません」。
+  2. `getCheckIn() == 1`: `checkin_completed` と同じ完了画面。
+  3. `getCheckIn()` が 0 でも 1 でもない: 公式のボタンも何もしないので、トーストだけ。
+  4. `isCheckInTime()` か `PatchPrefs.checkinEnabled`: ホームのボタンと同じ
+     `HomeFragment.checkInAction(dto)` を呼ぶ。
+  5. それ以外（時間外で時間外チェックインがオフ）: トースト「時間外チェックインがオフになっています」。
+     `checkInAction` 自体は時間を見ないので、呼ぶ前にここで止める。
+- **`checkInAction` を呼ぶ理由**: `CheckInDialog.newInstance(dto)` を直接開くだけだと成功時の
+  コールバックが付かず、送信後に完了画面へ進まず、ホームも取り直さない。`checkInAction` を通せば、
+  時間内は公式のコールバック付きの `CheckInDialog`、時間外は §5 の確認ゲート（自動送信がオンなら
+  §6 の分岐）になり、ボタンを押したときと同じになる。private なので反射で呼び、メソッドがない版は
+  `patch_smali.py` が FAIL させる。
+- **時間外に `checkin` で開いた画面は見本ではない**: 中のボタンを押すと §5 のとおり実際の POST が送られ、
+  `E1015` なら端末側だけの完了画面（サーバーに記録なし）になる。自動送信がオンで確認ダイアログを OK すると、
+  開始時刻に本物のチェックインが送られる。
 - **Intent から予約 ID や状態は受け取らない**: 完了画面は食堂で係の人に見せる証明なので、
   呼び出し側の指定で未チェックインの画面を出せる形にしない。時間外チェックインの E1015 差し替えで
-  端末側だけ成功扱いになった場合も、サーバーは未チェックインを返すため、この入口では開かない。
+  端末側だけ成功扱いになった場合も、サーバーは未チェックインを返すため、この入口から完了画面は開き直せない。
+  `MainActivity` は exported なのでどのアプリからでも要求できるが、Intent だけでは送信されない。
 - ラムダ連番は版でずれ得るので、`setupObserveModelView$lambda$N(HomeFragment, MenuForDayDTO)` の形で
   `setupHomeData` を呼ぶものがちょうど 1 つでなければ FAIL。
 

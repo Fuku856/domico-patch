@@ -58,13 +58,24 @@ Android 10+ の **Force Dark**（OS の自動ダーク）を各ウィンドウ�
 既定 ON でこの 1 秒を 0 にし、起動を速くする。遷移の仕組み自体は公式のままなので、通知タップからの起動（通知の種類に応じた画面への振り分け）やログイン判定は従来どおり動き、待ちが 1 秒短くなるだけ。
 通信待ち（更新確認・トークン更新）そのものは短縮されない。
 
-### 10. Domico Menu からチェックイン完了画面を開く
-Domico Menu などの他のアプリから、公式のチェックイン完了画面を直接開けるようにする。`MainActivity` を
-extra `domico_patch_open` = `checkin_completed` 付きで起動すると、ホームが今日の献立を取り直した後、
-サーバーが「予約あり・チェックイン済み」と返したときだけ完了画面を開く（未チェックインならトーストで知らせる）。
+### 10. Domico Menu からチェックイン画面を開く
+Domico Menu などの他のアプリから、公式のチェックイン画面や完了画面を直接開けるようにする。`MainActivity` を
+extra `domico_patch_open` 付きで起動すると、ホームが今日の献立を取り直した後、サーバー応答に応じて画面を開く。
+
+| 値 | 予約なし | チェックイン済み | 未チェックイン |
+| --- | --- | --- | --- |
+| `checkin_completed` | トースト | 完了画面 | トースト |
+| `checkin` | トースト | 完了画面 | 時間内はチェックイン画面。時間外は「時間外チェックイン」（§5）がオンならホームのボタンと同じ流れ、オフならトースト |
+
+チェックインの送信には、開いた画面でのユーザー操作が必要（Intent だけでは送らない）。ただし時間外チェックインの
+自動送信がオンのときは、確認ダイアログの OK で開始時刻の自動送信が予約される（ホームのボタンと同じ）。
 
 ```powershell
 adb shell am start -n jp.co.kyoritsu.domico/vn.com.bravesoft.androidapp.MainActivity -f 0x10008000 --es domico_patch_open checkin_completed
+```
+
+```powershell
+adb shell am start -n jp.co.kyoritsu.domico/vn.com.bravesoft.androidapp.MainActivity -f 0x10008000 --es domico_patch_open checkin
 ```
 
 詳細:

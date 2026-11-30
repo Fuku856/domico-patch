@@ -11,6 +11,10 @@ public final class MenuForDayDTO {
         return null;
     }
 
+    public boolean isCheckInTime() {
+        return false;
+    }
+
     public boolean isReserved() {
         return false;
     }
