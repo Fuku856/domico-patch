@@ -13,6 +13,7 @@ public final class PatchActivityTracker implements Application.ActivityLifecycle
 
     @Override
     public void onActivityCreated(Activity activity, Bundle savedInstanceState) {
+        PatchOpenCheckin.onActivityCreated(activity, savedInstanceState);
     }
 
     @Override

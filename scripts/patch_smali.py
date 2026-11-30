@@ -36,6 +36,9 @@ Domico 非公式パッチ群の smali 適用スクリプト。
   15. 同上(NoticeFragment): タブ色を PatchThemeColor.applyNoticeTabs で合わせる。
   16. 起動時間の短縮(SplashFragment): 更新確認後の handler.postDelayed(runnable, 1000L)
      の遅延値を PatchSplash.delay で差し替え、PatchPrefs.splashNoWait のとき 0 にする。
+  17. チェックイン完了画面を直接開く(MainActivity.onNewIntent / HomeFragment の
+     献立応答の観測ラムダ): PatchOpenCheckin を呼び、Intent の extra で要求されて
+     いてサーバーがチェックイン済みと返したときに公式の完了画面を開く。
 
 番号は本ファイル内の節番号("# ---- patch N")で、README / docs/patch-notes.md の
 見出し番号とは独立している(各文書は機能の並びで番号を振る)。
@@ -99,6 +102,8 @@ M_THEMEUTILS = "# domico-patch: custom theme color"
 M_CHANGEDIALOG = "# domico-patch: custom color swatch & hook in ChangeColorDialog"
 M_THEMENOTICE = "# domico-patch: custom theme color on notice tabs"
 M_SPLASH = "# domico-patch: splash fixed-wait skip (gated)"
+M_OPENCHECKIN_INTENT = "# domico-patch: open check-in screen (new intent)"
+M_OPENCHECKIN_MENU = "# domico-patch: open check-in screen (menu response)"
 
 
 def log(m):
@@ -1276,6 +1281,89 @@ def patch_splash(base_dir, check_only):
     return True, True, f"gated {len(anchors)} splash postDelayed call(s)"
 
 
+# ---- patch 17: open the check-in completed screen from an intent ------------
+
+PKG_OPENCHECKIN = "Lvn/com/bravesoft/androidapp/patch/PatchOpenCheckin;"
+SUPER_ONNEWINTENT_RE = re.compile(
+    r"^(\s*)invoke-super\s*\{p0,\s*p1\}\,\s*"
+    r"L[^;]+;->onNewIntent\(Landroid/content/Intent;\)V\s*$"
+)
+# サーバー応答の観測ラムダ。ラムダ連番は版更新でずれ得るので、名前の形と
+# 引数シグネチャで探し、setupHomeData を呼ぶものが 1 つだけであることを確かめる。
+MENU_OBSERVER_RE = re.compile(
+    r"^\.method\s+private\s+static\s+final\s+setupObserveModelView\$lambda\$\d+\("
+    r"Lvn/com/bravesoft/androidapp/ui/HomeFragment;"
+    r"Lvn/com/bravesoft/androidapp/model/MenuForDayDTO;\)Lkotlin/Unit;\s*$"
+)
+SETUPHOMEDATA_RE = re.compile(
+    r"^(\s*)invoke-direct\s*\{p0,\s*p1\}\,\s*"
+    r"Lvn/com/bravesoft/androidapp/ui/HomeFragment;->setupHomeData\("
+    r"Lvn/com/bravesoft/androidapp/model/MenuForDayDTO;\)V\s*$"
+)
+
+
+def patch_opencheckin_intent(base_dir, check_only):
+    _root, path = find_smali_dir(base_dir, REL_MAINACTIVITY)
+    if not path:
+        return False, False, "MainActivity.smali not found"
+    lines = read_lines(path)
+    if M_OPENCHECKIN_INTENT in "".join(lines):
+        return True, False, "already patched - skipped"
+    start, end = method_bounds(lines, ".method protected onNewIntent(Landroid/content/Intent;)V")
+    if start is None or end is None:
+        return False, False, "MainActivity.onNewIntent(Intent) not found"
+    for k in range(start + 1, end):
+        m = SUPER_ONNEWINTENT_RE.match(lines[k])
+        if not m:
+            continue
+        if check_only:
+            return True, False, "would hook MainActivity.onNewIntent [dry-run]"
+        indent = m.group(1)
+        lines[k + 1 : k + 1] = [
+            f"{indent}{M_OPENCHECKIN_INTENT}\n",
+            f"{indent}invoke-static {{p0, p1}}, {PKG_OPENCHECKIN}->"
+            f"onNewIntent(Landroid/app/Activity;Landroid/content/Intent;)V\n",
+        ]
+        write_lines(path, lines)
+        return True, True, "hooked MainActivity.onNewIntent"
+    return False, False, "anchor invoke-super onNewIntent not found"
+
+
+def patch_opencheckin_menu(base_dir, check_only):
+    _root, path = find_smali_dir(base_dir, REL_HOME)
+    if not path:
+        return False, False, "HomeFragment.smali not found"
+    lines = read_lines(path)
+    if M_OPENCHECKIN_MENU in "".join(lines):
+        return True, False, "already patched - skipped"
+
+    anchors = []  # (line_idx, indent)
+    in_observer = False
+    for k, ln in enumerate(lines):
+        if ln.startswith(".method"):
+            in_observer = bool(MENU_OBSERVER_RE.match(ln))
+        elif ln.startswith(".end method"):
+            in_observer = False
+        elif in_observer:
+            m = SETUPHOMEDATA_RE.match(ln)
+            if m:
+                anchors.append((k, m.group(1)))
+    if len(anchors) != 1:
+        return False, False, (
+            f"expected 1 MenuForDayDTO observer calling setupHomeData, found {len(anchors)}"
+        )
+    if check_only:
+        return True, False, "would hook the menu-for-day observer [dry-run]"
+    k, indent = anchors[0]
+    lines[k + 1 : k + 1] = [
+        f"{indent}{M_OPENCHECKIN_MENU}\n",
+        f"{indent}invoke-static {{p0, p1}}, {PKG_OPENCHECKIN}->"
+        f"onMenuForDay(Landroidx/fragment/app/Fragment;{DTO_DESC})V\n",
+    ]
+    write_lines(path, lines)
+    return True, True, "hooked the menu-for-day observer"
+
+
 # ---- driver ----------------------------------------------------------------
 
 # (名前, 関数, 対象クラスの相対 smali パス)。
@@ -1299,6 +1387,8 @@ PATCHES = [
     ("theme-dialog", patch_changecolordialog, REL_CHANGECOLORDIALOG),
     ("theme-notice", patch_noticefragment_theme, REL_NOTICE),
     ("splash", patch_splash, REL_SPLASH),
+    ("open-checkin-intent", patch_opencheckin_intent, REL_MAINACTIVITY),
+    ("open-checkin-menu", patch_opencheckin_menu, REL_HOME),
 ]
 
 

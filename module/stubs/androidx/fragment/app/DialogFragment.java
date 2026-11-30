@@ -8,6 +8,9 @@ public class DialogFragment extends Fragment {
         return null;
     }
 
+    public void show(FragmentManager manager, String tag) {
+    }
+
     public void dismiss() {
     }
 

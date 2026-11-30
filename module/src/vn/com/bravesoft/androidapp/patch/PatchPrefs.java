@@ -22,6 +22,7 @@ public final class PatchPrefs {
     static final String KEY_TELEMETRY = "telemetry_off";
     static final String KEY_FORCE_UPDATE = "force_update_skip";
     static final String KEY_SPLASH_NO_WAIT = "splash_no_wait";
+    static final String KEY_OPEN_CHECKIN = "open_checkin_intent";
     static final String KEY_CHECKIN = "checkin_outoftime";
     static final String KEY_AUTO_CHECKIN = "checkin_autocheckin";
     static final String KEY_PUSH_DEBUG = "push_debug_log";
@@ -38,6 +39,8 @@ public final class PatchPrefs {
     public static volatile boolean forceUpdateSkip = true;
     /** 起動画面の固定待機 (公式 1000ms) を 0ms にするか。 */
     public static volatile boolean splashNoWait = true;
+    /** Intent の extra でチェックイン完了画面を開く要求を受け付けるか。 */
+    public static volatile boolean openCheckinEnabled = true;
     public static volatile boolean checkinEnabled;
     public static volatile boolean autoCheckinEnabled;
     /** 0=オフ / 1=端末設定に従う / 2=常にダーク。既定はオフ。 */
@@ -76,6 +79,7 @@ public final class PatchPrefs {
         telemetryOff = sp.getBoolean(KEY_TELEMETRY, defaultOf(KEY_TELEMETRY));
         forceUpdateSkip = sp.getBoolean(KEY_FORCE_UPDATE, defaultOf(KEY_FORCE_UPDATE));
         splashNoWait = sp.getBoolean(KEY_SPLASH_NO_WAIT, defaultOf(KEY_SPLASH_NO_WAIT));
+        openCheckinEnabled = sp.getBoolean(KEY_OPEN_CHECKIN, defaultOf(KEY_OPEN_CHECKIN));
         checkinEnabled = sp.getBoolean(KEY_CHECKIN, defaultOf(KEY_CHECKIN));
         autoCheckinEnabled = sp.getBoolean(KEY_AUTO_CHECKIN, defaultOf(KEY_AUTO_CHECKIN));
         darkMode = sp.getInt(KEY_DARK_MODE, 0);
