@@ -106,6 +106,14 @@ public final class PatchNotify implements Runnable {
     }
 
     /**
+     * この予約を自動送信して、結果の確認を待っているか。送信直後の献立はまだ未チェックインの
+     * ことがあるので、{@link PatchOpenCheckin} が二重に送らせないために見る。
+     */
+    static boolean isAwaitingResultOf(int reservationId) {
+        return reservationId != NO_RESERVATION && awaitingReservationId == reservationId;
+    }
+
+    /**
      * {@link #onMenuUpdate} を呼ぶ価値があるか。確認待ちに加えて、タイムアウトで
      * 打ち切った予約の訂正待ちも含む。ポーリング継続の判断 ({@link #isAwaiting()}) とは
      * 別物: 訂正は次にホームが更新されたときに拾えればよく、そのためにポーリングは続けない。

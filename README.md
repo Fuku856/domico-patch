@@ -6,7 +6,7 @@
 その間ほかの操作を遮断する問題を解消する。
 
 ## 何をするか
-複数のパッチを `classes4.dex` のみ差し替えで適用する。各パッチはアプリ内設定画面から個別に ON/OFF でき、既定は全て有効（裏機能の「時間外チェックイン」のみ既定オフ）。
+複数のパッチを `classes4.dex` のみ差し替えで適用する。各パッチはアプリ内設定画面から個別に ON/OFF でき、既定は有効（裏機能の「時間外チェックイン」、ダークモード、「Domico Menu からチェックイン画面を開く」などは既定オフ）。
 
 ### 1. ログイントースト クリックスルー
 通知バーの実体は `AlertUtils#displayToastContract` が出す **下部 `android.app.Dialog`**。
@@ -37,6 +37,48 @@ OK で公式の `CheckInDialog` を開く（和食/洋食の正しい表示と�
 送信は公式と同一の `POST v1/reservations/checkin`（`reservation_id` のみ）で、独自通信は行わない。
 **裏機能のため既定オフ**。サーバーが時間窓を強制していれば時間外要求は弾かれる（詳細は patch-notes）。
 
+### 6. ダークモード（既定オフ）
+設定画面で「オフ / 端末設定に従う / 常にダーク」から選ぶ。公式はライトテーマ固定でリソースも変えられないため、
+Android 10+ の **Force Dark**（OS の自動ダーク）を各ウィンドウへ実行時に掛ける。再起動なしで即時反映。
+隠し API を使うため LSPosed の HiddenApiBypass（Apache-2.0）を同梱。WebView の中身（お知らせ本文など）は暗くならない。
+
+### 7. 強制アップデート スキップ
+再署名版は公式と署名が異なるため Google Play から直接更新できない。公式サーバー（`GET v1/settings`）が
+強制アップデートを有効化するとキャンセル不可ダイアログから Play ストアへ飛ばされ操作不能になるため、
+既定 ON でダイアログを自動スキップし、通常どおり起動・画面遷移させる。新バージョン要求を検知したときは
+1回の起動につき初回1回だけ控えめな Toast で知らせ、パッチ設定画面にも検知バージョンを表示する。
+
+### 8. テーマカラーの自由選択（カスタムピッカー / HEX 指定）
+公式の 4 色プリセットに限らず、2D カラーパレット・色相バー・HEX コード入力で**任意のテーマカラー**を設定できる。
+パッチ設定画面の「テーマカラー」行と公式メニューの「カラー変更」ダイアログ（5つ目のカスタム枠）の両方が連動し、
+選択した色からボタン文字のコントラスト色（濃紺/白）・画面全体の極薄パステル背景・チャット吹き出し色・パッチ設定ヘッダー色を自動算出して再起動なしで即時反映する。
+
+### 9. 起動時間の短縮
+公式の起動画面（`SplashFragment`）は更新確認（`GET v1/settings`）の応答後、さらに固定 1 秒待ってからホーム／ログイン画面へ進む。
+既定 ON でこの 1 秒を 0 にし、起動を速くする。遷移の仕組み自体は公式のままなので、通知タップからの起動（通知の種類に応じた画面への振り分け）やログイン判定は従来どおり動き、待ちが 1 秒短くなるだけ。
+通信待ち（更新確認・トークン更新）そのものは短縮されない。
+
+### 10. Domico Menu からチェックイン画面を開く（既定オフ）
+Domico Menu などの他のアプリから、公式のチェックイン画面や完了画面を直接開けるようにする。`MainActivity` を
+extra `domico_patch_open` 付きで起動すると、ホームが今日の献立を取り直した後、サーバー応答に応じて画面を開く。
+使うにはパッチ設定の「Domico Menu からチェックイン画面を開く」をオンにする（オフの間は要求を無視し、通常どおり起動する）。
+
+| 値 | 予約なし | チェックイン済み | 未チェックイン |
+| --- | --- | --- | --- |
+| `checkin_completed` | トースト | 完了画面 | トースト |
+| `checkin` | トースト | 完了画面 | 時間内はチェックイン画面。時間外は「時間外チェックイン」（§5）がオンならホームのボタンと同じ流れ、オフならトースト |
+
+チェックインの送信には、開いた画面でのユーザー操作が必要（Intent だけでは送らない）。ただし時間外チェックインの
+自動送信がオンのときは、確認ダイアログの OK で開始時刻の自動送信が予約される（ホームのボタンと同じ）。
+
+```powershell
+adb shell am start -n jp.co.kyoritsu.domico/vn.com.bravesoft.androidapp.MainActivity -f 0x10008000 --es domico_patch_open checkin_completed
+```
+
+```powershell
+adb shell am start -n jp.co.kyoritsu.domico/vn.com.bravesoft.androidapp.MainActivity -f 0x10008000 --es domico_patch_open checkin
+```
+
 詳細:
 - 調査メモ: [docs/findings.md](docs/findings.md)
 - 差分メモ: [docs/patch-notes.md](docs/patch-notes.md)
@@ -57,12 +99,14 @@ OK で公式の `CheckInDialog` を開く（和食/洋食の正しい表示と�
 module/
   src/              # パッチ本体（Java）。javac→d8 で独立した classes5.dex になる
   stubs/            # コンパイル専用スタブ（dex には入らない／実行時は公式クラスを解決）
+  libs/             # 同梱ライブラリ jar（パッチ dex に一緒に入る。例: HiddenApiBypass）
 scripts/
   build_module.py   # module/ を単一 dex にビルド（版文字列も埋め込む）
   patch_smali.py    # 全パッチの smali 適用（冪等・アンカー基準・版ズレで失敗）
   patch_assets/     # 未移行の patch/*.smali（順次 module/src へ移行中）
   patch_apk.py      # classes4.dex を差し替え＋パッチ dex を追加（リソース据置）
   build.py          # 入力(xapk/フォルダ)→dexパッチ→zipalign→全split署名→個別apk出力
+  rename_package.py # デバッグ用: manifest の文字列プールだけ書き換えてパッケージ名を変更
   pull-splits.{ps1,sh}   # 端末の公式版から全スプリット(config.ja含む)を吸い出す
   setup-signing.{ps1,sh} # 署名鍵作成 + GitHub Secrets 登録（ワンショット）
   gen-keystore.{sh,ps1}  # 署名鍵生成のみ
@@ -70,6 +114,7 @@ scripts/
   patch.yml          # 公式更新検知→Google Play(ja)取得→dexパッチ→再署名→Release v{公式版}-{N}(.apk添付)
   release.yml        # main push 時にパッチ版確定→CHANGELOG→patch-v* タグ→Release v{公式版}-{N}(.apk添付)
   dev-prerelease.yml # 手動実行・プレリリース作成（dev テスト用）
+  test.yml           # dev/main 向け PR と push で scripts/test_*.py（単体テスト）を実行
 docs/               # 調査/差分/手順
 ```
 
@@ -83,6 +128,13 @@ powershell -ExecutionPolicy Bypass -File scripts/pull-splits.ps1
 python scripts/build.py --input work/device_splits --keystore work/domico.keystore --ks-pass <pass> --alias domico
 # 出力: work/out/domico-patch.apk → adb install -r work\out\domico-patch.apk
 ```
+
+**デバッグ版（別パッケージ）**: `--package jp.co.kyoritsu.domico.debug` を付けると、パッケージ名・provider authority・独自 permission を差し替え、アプリ名を「Domico (debug)」にした別アプリとしてビルドする。公式版・通常パッチ版と並べて入れられるため、署名鍵も Android のデバッグ鍵で足りる。
+```powershell
+python scripts/build.py --input work/device_splits --out work/out-debugpkg --app-version 1.5.6 --channel dev --package jp.co.kyoritsu.domico.debug --keystore "$env:USERPROFILE\.android\debug.keystore" --ks-pass android --alias androiddebugkey
+```
+- 別パッケージ扱いのため、ログイン状態・端末内設定は通常版と共有されない（初回ログインが必要）。
+- Firebase(FCM) はパッケージ名に紐づくため、デバッグ版ではプッシュ通知が届かないことがある。
 詳細は [docs/install.md](docs/install.md)。
 
 ## 注意

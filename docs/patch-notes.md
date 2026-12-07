@@ -140,12 +140,16 @@
   （＝サーバーに正規のチェックインとして記録される）。
 - **停止条件**（`clearPending()` が呼ばれ以後ポーリング打ち切り）: (a) 対象予約が既にチェックイン済み
   (`getCheckIn()!=0`)、(b) 保留中の予約IDと一致しない、(c) `autoCheckinEnabled` が OFF になった、
-  (d) `Fragment.isAdded()==false`（画面遷移・アプリ終了等で `HomeFragment` が破棄）、
-  (e) 親フラグ `checkinEnabled`（時間外チェックイン本体）が OFF になった。(e) は `run()`/
+  (d) 親フラグ `checkinEnabled`（時間外チェックイン本体）が OFF になった。(d) は `run()`/
   `checkAndFire()` 双方が毎回再チェックし、検知した時点で即座に `clearPending()` を呼んで保留を破棄する
   （親を OFF にした後も保留中ジョブがバックグラウンドで生き続け、次の時間内到達時に無断でチェックインが
-  発火することを防ぐ）。`pendingFragment` は `WeakReference` 保持のため、`HomeFragment` インスタンスが
-  GC されると保留も暗黙に消える（次にホーム画面を開くと再度 `showUICheckIn`→ボタン押下からやり直しになる）。
+  発火することを防ぐ）。((a) と (b) は `isCheckInTime()==true` の応答でだけ判定する。)
+- **画面が作り直された場合**: `HomeFragment` が破棄されても保留（予約ID）は static に残る。
+  `pendingFragment` は `WeakReference` で、古い Fragment は `isAdded()==false` のため取り直せず、
+  GC されるとポーリングが止まる。そこで `checkAndFire()` は、渡された Fragment が `pendingFragment`
+  と違えば張り替えてポーリングを再開する（送信後の結果確認待ちも同じ）。§11 の Intent で開くと
+  タスクを作り直すので、これがないと自動送信が走らないことがある。新しいホームが対象の予約の
+  チェックイン欄を一度も表示しない場合と、プロセスが終了した場合は、保留は引き継がれない。
 - **結果のシステム通知**: 自動送信が発火しても `CheckInDialog`/`CheckInCompletedDialog` は一切開かれない。
   発火自体はアプリ前面時にしか起きない（`HomeFragment.setupObserveModelView` が **Fragment 自身**を
   `LifecycleOwner` にして observe しているため、STARTED 未満では `showUICheckIn` が呼ばれない）が、
@@ -179,6 +183,204 @@
 - **既知の制限**: 通知は「サーバーがチェックイン済みとして返してきたか」を見ているだけで、
   失敗の理由（通信エラー / サーバー拒否）は区別できない。3 分以内に反映されなければ一律
   「確認できませんでした」になる。
+
+## 7. ダークモード（既定オフ・3択）
+- 対象: 新規 `module/src/.../patch/PatchDarkMode.java`。公式 smali への新規 trampoline は無し
+  （既存の `PatchInit.onAppCreate` と `PatchActivityTracker.onActivityResumed` から呼ぶだけ）。
+  設定は `PatchPrefs.darkMode`（int, キー `dark_mode`）: 0=オフ / 1=端末設定に従う / 2=常にダーク。
+- **方式**: 公式テーマは `Theme.AppCompat.Light` 系で `android:forceDarkAllowed` が無く、
+  resources は公式とバイト一致に保つ方針なのでテーマは変えられない。そこで
+  `ViewRootImpl#updateForceDarkMode()` が最後に行う
+  `mAttachInfo.mThreadedRenderer.setForceDark(...)` を各ウィンドウへ直接呼び、HWUI の
+  Force Dark（Android 10+ の自動ダーク）を掛ける。写真などのビットマップは反転されない。
+  - `HardwareRenderer#setForceDark` は API 29–34 が `(Z)Z`、API 35+ が `(I)Z`（`ForceDarkType.FORCE_DARK=1`）。実行時にどちらかを探す。
+  - android.jar の framework スタイルに `forceDarkAllowed=true` を持つものは無く、`Theme.applyStyle` で
+    テーマ属性だけ足す手は使えないことを確認済み。
+- **隠し API**: `setForceDark` と `View$AttachInfo#mThreadedRenderer` は `@UnsupportedAppUsage` の無い
+  blocklist 側。LSPosed の HiddenApiBypass 6.1（`module/libs/hiddenapibypass-6.1.jar`, Apache-2.0）で
+  `Landroid/view/` と `Landroid/graphics/HardwareRenderer;` だけを除外する。モードがオフの間は回避処理自体を走らせない。
+- **全ウィンドウの捕捉**: `WindowManagerGlobal#mRoots` を add() 監視付き `ArrayList` に差し替え、
+  追加された `ViewRootImpl` へメインスレッドで post して適用する（add 時点では renderer がまだ無いため）。
+  Activity・公式 Dialog（ログイントースト等）・PopupWindow・パッチ設定画面がまとめて対象になる。
+- **再適用**: `ViewRootImpl#updateConfiguration` は設定変更のたびに自前の判定で上書きする（Dialog・
+  ボトムシートは表示直後の構成変更で戻され、白いまま／しばらくして暗くなる症状が出た）。そこで
+  `mRoots.add()` の時点で `View$AttachInfo#mTreeObserver` に描画前リスナーを付け、毎フレーム
+  `setForceDark` を掛け直す（戻り値が「変化あり」のときだけ全 View を invalidate）。最初の描画より前に
+  付くので、ウィンドウは1フレーム目から暗い。`onConfigurationChanged` / `onActivityResumed` でも再適用する。
+  オフに戻すときは `updateForceDarkMode()` を呼んで公式の判定へ戻す（開発者オプションの強制ダークも尊重される）。
+- **配色の補正**（`PatchDarkTint`）: Force Dark は背景を Lab 明度 `L -> 110-L` で反転するだけで、白と
+  薄いグレーが潰れて境目が消えたり、面ごとに違うグレーが混ざったりする。描画前に反転「前」の色を差し替える。
+  - 無彩色の明るい面は **黒 `#000000` / グレー `#1B1B1B` の2色** に揃える。画面の地は黒、ポップアップの地はグレー、
+    親と色の違う面（カード・行・ボタン）は親と逆の色、親と同色や画面の大半を覆う面は親と同じ色。
+    グレーは Force Dark が白を変換した色と同じなので、補正できない白い部品とも揃う。
+  - 有彩色の明るい面（薄いオレンジの見出し等）は Force Dark 任せ。Lab 彩度 35 以上の鮮やかな背景
+    （テーマ色ボタン・色見本）は `setForceDarkAllowed(false)` で元の色のまま。
+  - `GradientDrawable` の明るい枠線は明度 60 で頭打ちにし、反転後に中間グレーで見えるようにする
+    （`mGradientState` の枠線フィールドを読むため `Landroid/graphics/drawable/` も隠し API の除外対象）。
+  - 色の判定は色ごとに1回だけ計算してキャッシュ。実機（120Hz）で1フレームあたり平均 0.18ms・最大 0.85ms（View 112個）。
+    デバッグ版（パッケージ名 `.debug`）だけ約10秒ごとに `PatchDarkTint stats:` を Warn で出す。
+  - 書き換えた Drawable は元の値を覚えておき、ダークをやめたら戻す。
+- **ロゴ画像**: ホームの `ic_domico_home`・起動画面の `ic_splash` は黄色を保って黒文字だけ明るくする色行列、
+  `ic_logo_kyoritsu_splash` は黒文字→明るいグレー・青→明るい青・桃色はそのままの色行列を掛ける。
+  Activity ごとに Resources（画像キャッシュ）が別なので、その View 自身の Resources で読んだ画像と比べて判定する。
+- **ライト固定の画面**: 食堂で係の人に見せる `CheckInCompletedDialog` は、ダーク中も公式どおりライトで描く
+  （`FragmentManager.findFragment` でウィンドウ中身の DialogFragment を判定）。
+- **起動直後の画面**: OS が出すスプラッシュはアプリのコードより先に manifest のテーマ（白地）で描かれる。
+  Android 13+ の `SplashScreen#setSplashScreenTheme` で、次回起動からフレームワーク標準の
+  `Theme.Black.NoTitleBar` を使うよう切り替える（ダークをやめたら既定へ戻す）。
+- **システムバー**: Force Dark はバーのアイコン色を変えないため、ダーク中は前面 Activity の
+  `APPEARANCE_LIGHT_STATUS_BARS / _NAVIGATION_BARS` を外し、オフ時に元の値へ戻す（API 30+）。
+  アプリが後から黒アイコン指定をし直すので、これも毎フレーム確認して外す。
+- **クラッシュガード**: 回避処理の準備中は `dark_mode_guard=true` を同期保存し、終わったら false に戻す。
+  準備中にプロセスが落ちて true が残っていたら、次回起動時にモードをオフへ戻して起動ループを防ぐ。
+- **既知の制約**: Android 9 以下は非対応（何もしない）。お知らせ詳細などの WebView の中身は Force Dark が
+  効かず白いまま（第2段階で CSS 注入予定）。暗い単色 PNG アイコンが暗背景に沈む場合は個別に
+  `View#setForceDarkAllowed(false)` で除外する。
+- 実装前の見た目確認: 開発者向けオプション「フォースダークをオーバーライド」+ OS ダークテーマで、
+  ほぼ同じ見た目をコード無しで確認できる（公式テーマが `forceDarkAllowed` を明示していないため）。
+
+## 8. 強制アップデート スキップ（既定 ON）
+- 対象: `MainActivity.smali`（`smali_classes4`）、新規 `module/src/.../patch/PatchForceUpdate.java`、
+  コンパイル用スタブ `module/stubs/.../model/ForceUpdateDTO.java`。
+  設定は `PatchPrefs.forceUpdateSkip`（キー `force_update_skip`、**既定 true**）。
+- **注入箇所**: `MainActivity` 内の `(MainActivity, ForceUpdateDTO)V` シグネチャかつ
+  `ForceUpdateDTO.isForceUpdate()` を呼ぶ `private static final` 観測メソッドにおいて、
+  `toVersionApp(String)I` 比較の `if-le <reg_ver>, <reg_cur>, <pass_label>` 直後に挿入する
+  （ラムダ連番 `$lambda$4` 等には依存しない）。
+
+```smali
+    if-le v0, v2, :cond_8b
+    # domico-patch: skip force-update dialog (gated)
+    invoke-static/range {p0 .. p1}, Lvn/com/bravesoft/androidapp/patch/PatchForceUpdate;->shouldSkip(Landroid/app/Activity;Lvn/com/bravesoft/androidapp/model/ForceUpdateDTO;)Z
+    move-result v0
+    if-nez v0, :cond_8b
+```
+
+- **注入前の安全チェック**（どれか外れたら FAIL させ、壊れた APK を作らない）:
+  - アンカーは `isForceUpdate()` 以降で最初の 2 回の `toVersionApp` 呼び出し直後の `if-le` に限り、
+    そのオペランドが 2 回の呼び出しの `move-result` レジスタ（要求版・自版）と一致することを確かめる。
+  - メソッド先頭からアンカーまでに `p0` / `p1` へ書き込む命令が無いことを確かめる
+    （R8 がスクラッチに再利用していると型不一致で `VerifyError` になり起動不能になるため）。
+  - 呼び出しは `/range` 形式にし、`.locals` が増えて `p0`/`p1` が v16 以上になっても組めるようにする。
+- **なぜここでジャンプするか**:
+  - `MainActivity.onResume()` と `MainActivity.onForceUpdateEvent`（タブ切替のたび）の両経路が
+    最終的にこの観測メソッドへ合流するため、1 箇所のゲートで全経路を漏れなくカバーできる。
+  - `:cond_8b`（公式の「更新不要」分岐）へ合流させることで、`isSendEventUpdate` フラグ管理と
+    `CheckUpdateEvent(true)` / `PassUpdateEvent(true)` の EventBus 投稿が公式そのまま走り、
+    `SplashFragment` の画面遷移や `MealAppFragment` の初回チュートリアルを壊さない。
+  - レジスタ `v1`（`= 0x1`）が後続の `sget-object v1, AlertUtils` で上書きされるより手前で
+    ジャンプするため、ジャンプ先 `:cond_8b` が期待する `v1 = 1` もそのまま保たれる。
+- **控えめな通知と設定画面表示**:
+  - 強制更新条件（`isForceUpdate==true` かつ `remoteVer > localVer`）に該当したときだけ
+    `PatchForceUpdate.shouldSkip` が呼ばれる。`dto.getAndroidVersion()` をメモリに記録し、
+    パッチ ON 時はプロセス内で初回 1 回だけ `Toast.LENGTH_SHORT` で新バージョン公開を通知する
+    （タブ切替や復帰のたびに再通知しない）。
+  - パッチ設定画面（`PatchSettingsDialog`）を開いた際、検知済みバージョンがあれば
+    「強制アップデートをスキップ」行の説明文末尾に検知中の旨を追記する。
+
+## 9. テーマカラーの自由選択（カスタムピッカー / HEX 指定）
+- 対象: `utils/ThemeUtils.smali`・`ui/ChangeColorDialog.smali`・`ui/NoticeFragment.smali`（すべて `smali_classes4`）、
+  新規 `module/src/.../patch/PatchThemeColor.java` / `PatchColorPickerView.java` / `PatchColorPickerDialog.java` / `PatchChangeColorHook.java`。
+  設定は `PatchPrefs.customThemeEnabled`（boolean, 既定 false）と `PatchPrefs.customThemeColor`（int, `0xFFRRGGBB`）。
+  プリセットへ戻した際もカスタム色値は保持し、再選択時にすぐ呼び出せる。
+- **カラー解決（`PatchThemeColor`）**:
+  - `ThemeUtils` の単一 `Context` メソッド群の先頭で `customThemeEnabled` を検査し、有効時は `PatchThemeColor` から派生色を返す:
+    - プライマリ色 (`getColor` / `buttonBgColor` / `calendarTodayColor`): 指定カスタム色 `0xFFRRGGBB`。
+    - ボタン文字・アイコン色 (`buttonTextColor` / `buttonIconColor` / `drawableTint*`): WCAG 相対輝度 `Y > 0.42` なら濃紺 `#232A37`、それ以下なら白 `#FFFFFF`（公式4色の挙動とも完全一致）。
+    - 下部ナビ選択色 (`getColorBottomBar`): ライト表示での極高明度色 (`L* > 86`) は `L*=78` へ抑え、ダーク表示での極暗色 (`L* < 25`) は `L*=38` へ持ち上げて視認性を確保。
+    - 画面全体の淡い背景色 (`getBackgroundColor`): 明度フロア補正のうえ白 `#FFFFFF` に 7% ブレンドした極薄パステル色を生成。
+    - チャット吹き出し (`getBgMessageChat` / `getColorMessageChat`): 白と 38% ブレンドした吹き出し色と輝度に応じた黒/白文字。
+    - キャンセルボタン (`buttonCancel` / `buttonCancelLabelColor`): 選んだ色によらず赤枠 (`bg_button_red`) ＋赤文字 `#FC3232` で固定。公式 Pink/Blue のようなグレー化は行わない。
+    - PNG アイコン系 (`buttonFavoriteBg` / `getIconEditTemplate` / `getIconRemoveTemplate`): CIE Lab 色差が最小の公式プリセット ID (`0..3`) へリマップ。
+  - お知らせタブ (`NoticeFragment.init`): カスタム有効時に `StateListDrawable`（選択時＝カスタム色、非選択時＝白）とタブ文字色を適用。
+- **カラーピッカー UI (`PatchColorPickerDialog` / `PatchColorPickerView`)**:
+  - リソース追加なしの純 Java `Canvas` 描画で 2D 彩度×明度パレット・色相スライダー・クイックスウォッチ 10 色・双方向同期 HEX 入力（`#` 付きペーストや 3 桁短縮対応、コピー機能付き）を提供。
+  - 上部に実際の極薄パステル背景とプライマリボタン・自動文字色のリアルタイムプレビューと変更前後比較チップを配置。`setForceDarkAllowed(false)` によりダークモード中も正確な色味で選択可能。
+- **2つの導線の双方向統合**:
+  - `PatchSettingsDialog`: ヘッダーバー色・文字色を現在の実効テーマカラーに連動させ、スウォッチ付きの「テーマカラー」行を追加。
+  - `ChangeColorDialog` (`PatchChangeColorHook`): 公式の 4 色スウォッチの隣に 5 つ目のカスタムスウォッチ（未設定時は色相環＋`+`、設定時はカスタム色＋公式チェックマーク）を追加。`THEME_ID_CUSTOM (-100)` で保存ボタンのプレビューも連動し、公式プリセット選択保存時はカスタム設定を自動解除する。
+- **即時反映とダークモード保護**:
+  - 変更時は `EventBus` の `ChangeColorEvent` 送出に加え、前面 Activity の可視 Fragment ツリーにある `onChangeColorEvent()`（`HomeFragment` 等）も呼び出して全画面を再起動なしで更新。
+  - `PatchDarkTint` はカスタムプライマリ色・チャット吹き出し色を `K_ACCENT` として保護し、低彩度やパステル色でも黒潰れ・反転を防ぐ。
+
+## 10. 起動時間の短縮（既定 ON）
+- 対象: `ui/SplashFragment.smali`（`smali_classes4`）、新規 `module/src/.../patch/PatchSplash.java`。
+  設定は `PatchPrefs.splashNoWait`（キー `splash_no_wait`、**既定 true**）。
+- **公式の挙動**: `SplashFragment` は `onStart` で EventBus に登録し、`MainActivity` が更新確認の応答後に投げる
+  `CheckUpdateEvent` / `PassUpdateEvent` を `onPassCheckUpdateEvent` / `onPassUpdateEvent` で受けると、
+  `handler.postDelayed(runnable, 1000L)` で `processUI()`（ログイン済みならトークン更新→`checkPushMessage`→ホーム、
+  未ログインならログイン/イントロ）を予約する。`onStop` では `removeCallbacks(runnable)` で取り消す。
+- **注入箇所**: `SplashFragment` 内の `Handler.postDelayed(Runnable, J)` 呼び出しのうち、Runnable 引数が
+  `->runnable:Ljava/lang/Runnable;` の `iget-object` から来ているもの（現行 2 か所）の直前で遅延値だけを差し替える。
+  元の呼び出しが使っていた wide レジスタ対をそのまま使う（range 形式の呼び出しなら `/range` で組む）。
+
+```smali
+    const-wide/16 v1, 0x3e8
+    # domico-patch: splash fixed-wait skip (gated)
+    invoke-static {v1, v2}, Lvn/com/bravesoft/androidapp/patch/PatchSplash;->delay(J)J
+    move-result-wide v1
+    invoke-virtual {p1, v0, v1, v2}, Landroid/os/Handler;->postDelayed(Ljava/lang/Runnable;J)Z
+```
+
+- **なぜ遅延値だけか**: イベント受信 → `postDelayed` という遷移トリガーを残すことで、`onStop` の取り消し、
+  復帰時の `PassUpdateEvent` 経路、`checkPushMessage` による通知起動がすべて公式のまま動く。
+  `PatchSplash.delay` は公式値を引数で受け、OFF 時はそのまま返すので公式が値を変えても追従する。
+- アンカーがちょうど 2 件でなければ FAIL（片方だけ当たる状態で通すと、公式更新で片側に 1 秒待ちが残っても CI が気づけないため）。
+  Runnable 引数の出どころは後ろ向きの直線走査で判定し、`SplashFragment` 自身の `runnable` フィールド
+  （宣言クラスまで一致）を `iget-object` したものだけを対象にする。途中にラベルがある・wide 書き込みで上書きされている場合は対象外。
+  p レジスタは `v(locals+N)` の別名なので、`.locals` / `.registers` と引数から絶対番号に直して比べる
+  （最後のローカルへの wide 書き込みが `p0` を壊す形も検出する）。レジスタ数が読めないメソッドは対象外。
+- range 形式の呼び出しで遅延値のレジスタが v255 を超える場合も FAIL（注入する `move-result-wide` は v0〜v255 しか指せないため）。
+
+## 11. Domico Menu からチェックイン画面を開く（既定 OFF）
+- 対象: `MainActivity.smali` / `ui/HomeFragment.smali`（`smali_classes4`）、新規
+  `module/src/.../patch/PatchOpenCheckin.java` と判定だけの `PatchOpenCheckinRule.java`。
+  設定は `PatchPrefs.openCheckinEnabled`（キー `open_checkin_intent`、**既定 false**）で、
+  下の 2 つの値をまとめて切り替える。オフの間は要求を無視し、通常どおり起動する。
+  設定を一度も切り替えていない端末は、既定が true だった版から更新するとオフになる。
+- **呼び出し方**: 明示コンポーネント `vn.com.bravesoft.androidapp.MainActivity` に
+  String extra `domico_patch_open` = `checkin_completed` または `checkin` を付けて起動する。
+  `FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK` を付けるのを推奨（起動中の状態に左右されない）。
+
+```kotlin
+val intent = Intent()
+    .setClassName("jp.co.kyoritsu.domico", "vn.com.bravesoft.androidapp.MainActivity")
+    .putExtra("domico_patch_open", "checkin_completed")
+    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+```
+
+- **受け取り**: `PatchActivityTracker.onActivityCreated` が要求を取り込む（再生成と履歴からの起動は無視）。
+  フラグなしで起動中のアプリに届いた場合は `onNewIntent` の trampoline がタスクを作り直し、同じ経路を通す。
+- **表示**: `onGetMenuForDaySuccess` の観測ラムダで `setupHomeData` の直後に判定する。
+  `showUIDefault` が渡すキャッシュ値は使わず、サーバー応答だけを見る。要求は 30 秒で失効する。
+- **`checkin_completed`**: `isReserved()`、`getCheckIn() == 1`、`getReservationId() != null` のときに
+  公式の `CheckInCompletedDialog.newInstance(reservationId)` を開く。それ以外はトーストだけ。
+- **`checkin`**（上から順に判定）:
+  1. `!isReserved()` か `getReservationId() == null`: トースト「この食事は予約されていません」。
+  2. `getCheckIn() == 1`: `checkin_completed` と同じ完了画面。
+  3. `getCheckIn()` が 0 でも 1 でもない: 公式のボタンも何もしないので、トーストだけ。
+  4. この予約を自動送信（§6）して結果を確認中: トーストだけ。自動送信は同じ献立応答の処理中に
+     走るので `getCheckIn()` はまだ 0 で、ここで開くと二度送らせてしまう。
+  5. `isCheckInTime()` か `PatchPrefs.checkinEnabled`: ホームのボタンと同じ
+     `HomeFragment.checkInAction(dto)` を呼ぶ。呼び出しに失敗したら
+     トースト「チェックイン画面を開けませんでした」。
+  6. それ以外（時間外で時間外チェックインがオフ）: トースト「時間外チェックインがオフになっています」。
+     `checkInAction` 自体は時間を見ないので、呼ぶ前にここで止める。
+- **`checkInAction` を呼ぶ理由**: `CheckInDialog.newInstance(dto)` を直接開くだけだと成功時の
+  コールバックが付かず、送信後に完了画面へ進まず、ホームも取り直さない。`checkInAction` を通せば、
+  時間内は公式のコールバック付きの `CheckInDialog`、時間外は §5 の確認ゲート（自動送信がオンなら
+  §6 の分岐）になり、ボタンを押したときと同じになる。private なので反射で呼び、メソッドがない版は
+  `patch_smali.py` が FAIL させる。
+- **時間外に `checkin` で開いた画面は見本ではない**: 中のボタンを押すと §5 のとおり実際の POST が送られ、
+  `E1015` なら端末側だけの完了画面（サーバーに記録なし）になる。自動送信がオンで確認ダイアログを OK すると、
+  開始時刻に本物のチェックインが送られる。
+- **Intent から予約 ID や状態は受け取らない**: 完了画面は食堂で係の人に見せる証明なので、
+  呼び出し側の指定で未チェックインの画面を出せる形にしない。時間外チェックインの E1015 差し替えで
+  端末側だけ成功扱いになった場合も、サーバーは未チェックインを返すため、この入口から完了画面は開き直せない。
+  `MainActivity` は exported なのでどのアプリからでも要求できるが、Intent だけでは送信されない
+  （ユーザーが予約済みの自動送信は、ホームの取り直しをきっかけに走ることがある）。
+- ラムダ連番は版でずれ得るので、`setupObserveModelView$lambda$N(HomeFragment, MenuForDayDTO)` の形で
+  `setupHomeData` を呼ぶものがちょうど 1 つでなければ FAIL。
 
 ## ビルド方式: dex 差し替え（apktool 全体リビルドは使わない）
 apktool で `resources.arsc` / `AndroidManifest.xml` を再エンコードすると、一部端末（Xiaomi/HyperOS 等）が `INSTALL_FAILED_USER_RESTRICTED: Invalid apk` で弾く。そこで **外科的 dex 差し替え** に変更した。

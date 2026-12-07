@@ -2,12 +2,14 @@ name: Dev Pre-release (manual)
 
 # dev ブランチから手動実行してプレリリースを作成する。
 # checkout はトリガー元ブランチ(dev)を使うため、dev のパッチがそのまま適用される。
-# 本番ワークフロー(patch.yml)とはタグ名(patch-v{PV}-dev.{N})・prerelease フラグで分離。
+# 本番ワークフロー(patch.yml)とはタグ名(v{公式版}-{直近の本番のビルド番号}.{N})・prerelease フラグで分離。
 # スケジュール実行なし。手動トリガーのみ。
 #
 # タグ体系:
-#   patch-v{X.Y.Z}-dev.{N}  ← このワークフロー（dev プレリリース）
-#   patch-v{X.Y.Z}          ← release.yml（main マージ後の本番リリース）
+#   v{公式版}-{直近の本番のビルド番号}.{N}  ← このワークフロー（dev プレリリース。例 v1.5.6-1000.5）
+#   patch-v{X.Y.Z}                         ← release.yml（main マージ後の版の確定）
+#   タグに dev を入れないのは、ObtainX が「インストール済み 1.5.6 のプレリリース」=古い版と
+#   判定するため。直近の本番番号に連番を足し、本番と次の本番の間に並べる。
 #
 # 版の刻み方（version.py が SSOT）:
 #   直近の公式タグ patch-v{X.Y.Z} を基準に、以降のリリース対象コミット
@@ -18,11 +20,11 @@ name: Dev Pre-release (manual)
 #
 #   dev ビルドごとの区別は版番号ではなく、セムバーのプレリリース識別子
 #   `-dev.{N}` が担う(N は既存タグの最大+1):
-#     patch-v0.6.0-dev.1 → patch-v0.6.0-dev.2 → … → patch-v0.6.0（本リリース）
+#     v1.5.6-500.1 → v1.5.6-500.2 → … → v1.5.6-600（本リリース）
 #   0.6.0-dev.2 < 0.6.0 とセムバー順序が保たれ、本リリースは必ず 0.6.0 に収束する。
 #
 # Releases 一覧の扱い:
-#   ビルドごとに別タグ(patch-v{X.Y.Z}-dev.{N})が増えるので、すべて履歴として残る。
+#   ビルドごとに別タグ(v{公式版}-{直近の本番のビルド番号}.{N})が増えるので、すべて履歴として残る。
 #   N は毎回新しい値になるため、既存リリースを削除・作り直しすることはない。
 #
 # bump 条件:
@@ -67,7 +69,7 @@ jobs:
           OUT=$(python3 scripts/version.py --number-only --print-bumped)
           VER=$(printf '%s\n' "$OUT" | sed -n 1p)
           BUMPED=$(printf '%s\n' "$OUT" | sed -n 2p)
-          # プレリリース連番。既存 patch-v{VER}-dev.* タグの最大+1 なので、
+          # プレリリース連番。既存 dev タグの最大+1 なので、
           # タグ作成前のこの時点で「これから打つ N」が確定する。
           SEQ=$(python3 scripts/version.py --dev-seq)
           echo "version=$VER"   >> "$GITHUB_OUTPUT"
@@ -84,6 +86,11 @@ jobs:
           else
             echo "SKIP=false" >> "$GITHUB_ENV"
           fi
+
+      # 外部に依存しないので、JDK/SDK の準備や Play への問い合わせより先に回して早く落とす。
+      - name: Run unit tests
+        if: env.SKIP != 'true'
+        run: python3 -m unittest discover -s scripts -p "test_*.py" -v
 
       - name: Set up JDK 17
         if: env.SKIP != 'true'
@@ -144,10 +151,10 @@ jobs:
         if: env.SKIP != 'true'
         id: check
         run: |
-          rm -rf probe && mkdir -p probe
-          apkeep -a "${PACKAGE}" -d google-play \
+          # Play 側の一時的な失敗で 0 件になることがあるので、一定時間おいて取り直す
+          bash scripts/apkeep-retry.sh probe -a "${PACKAGE}" -d google-play \
             -e "${{ secrets.GOOGLE_EMAIL }}" -t "${{ secrets.GOOGLE_AAS_TOKEN }}" \
-            --accept-tos probe/
+            --accept-tos
           find probe -mindepth 2 -name '*.apk' -exec mv -t probe/ {} + 2>/dev/null || true
           echo "--- probe downloaded ---"; ls -la probe/
           AAPT=$(ls $ANDROID_SDK_ROOT/build-tools/*/aapt2 | head -1)
@@ -161,12 +168,14 @@ jobs:
           VC=$(echo "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
           echo "vn=$VN" >> "$GITHUB_OUTPUT"
           echo "vc=$VC" >> "$GITHUB_OUTPUT"
-          echo "tag=patch-v${{ steps.pver.outputs.version }}-dev.${{ steps.pver.outputs.seq }}" >> "$GITHUB_OUTPUT"
+          TAG=$(python3 scripts/version.py --dev-tag --app-version "$VN")
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Probed versionName=$VN versionCode=$VC"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Verify patch still applies (dry-run)
+        id: verify
         if: env.SKIP != 'true'
         run: |
           set -o pipefail
@@ -185,7 +194,8 @@ jobs:
           echo "patch dry-run OK: ${{ steps.check.outputs.vn }} にパッチ適用可能"
 
       - name: Upload patch check log (on failure)
-        if: failure()
+        # パッチ検査そのものが落ちたときだけ(単体テスト失敗時はログが存在しない)。
+        if: failure() && steps.verify.outcome == 'failure'
         uses: actions/upload-artifact@v4
         with:
           name: patch_check_log
@@ -195,11 +205,10 @@ jobs:
       - name: Download splits (Google Play, 日本語含む)
         if: env.SKIP != 'true'
         run: |
-          rm -rf download && mkdir -p download
-          apkeep -a "${PACKAGE}" -d google-play \
+          # Play 側の一時的な失敗で 0 件になることがあるので、一定時間おいて取り直す
+          bash scripts/apkeep-retry.sh download -a "${PACKAGE}" -d google-play \
             -e "${{ secrets.GOOGLE_EMAIL }}" -t "${{ secrets.GOOGLE_AAS_TOKEN }}" \
-            --accept-tos -o "split_apk=1,locale=ja_JP" \
-            download/
+            --accept-tos -o "split_apk=1,locale=ja_JP"
           find download -mindepth 2 -name '*.apk' -exec mv -t download/ {} + 2>/dev/null || true
           echo "--- downloaded ---"
           ls -la download/
@@ -258,11 +267,27 @@ jobs:
           FNAME="${{ steps.bundle.outputs.fname }}"
           # 連番 N は既存タグの最大+1 で毎回新しくなるため、同名タグは存在しない。
           # よって既存リリースを削除して作り直す必要はなく、過去の
-          # patch-v{X.Y.Z}-dev.{N} はそのまま履歴として残る。
+          # dev タグはそのまま履歴として残る。
+          #
+          # --target: 指定しないと、まだ存在しないタグは既定ブランチ(main)の HEAD に
+          #   作られる。dev からビルドしても全 dev タグが同じ main コミットを指し、
+          #   --generate-notes の比較範囲も毎回同じになってノートが全く同じになっていた
+          #   (v0.11.0-dev.1 / dev.2 で発生)。実際にビルドしたコミットにタグを打つ。
+          # --notes-start-tag: 比較の起点。GitHub の自動選択は prerelease を飛ばして
+          #   古い正式リリースまで遡るため、直前の dev タグ(無ければ最新の正式タグ)を明示する。
+          VER="${{ steps.pver.outputs.version }}"
+          SEQ="${{ steps.pver.outputs.seq }}"
+          START=$(python3 scripts/version.py --prev-dev-tag)
+          if [ -z "$START" ]; then
+            START=$(git tag --list 'patch-v*' --sort=-v:refname | grep -E '^patch-v[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)
+          fi
+          echo "Release notes range: ${START:-<auto>}..${GITHUB_SHA}"
           gh release create "$TAG" "work/out/$FNAME" \
-            --title "[Preview] Domico Patch v${{ steps.pver.outputs.version }}-dev.${{ steps.pver.outputs.seq }} (Base v${{ steps.check.outputs.vn }})" \
-            --notes "Patch: v${{ steps.pver.outputs.version }}-dev.${{ steps.pver.outputs.seq }}  /  Base: ${{ steps.check.outputs.vn }} (versionCode ${{ steps.check.outputs.vc }})" \
+            --target "$GITHUB_SHA" \
+            --title "[Preview] Domico Patch v${VER}-dev.${SEQ} (Base v${{ steps.check.outputs.vn }})" \
+            --notes "Patch: v${VER}-dev.${SEQ}  /  Base: ${{ steps.check.outputs.vn }} (versionCode ${{ steps.check.outputs.vc }})" \
             --generate-notes \
+            ${START:+--notes-start-tag "$START"} \
             --prerelease
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

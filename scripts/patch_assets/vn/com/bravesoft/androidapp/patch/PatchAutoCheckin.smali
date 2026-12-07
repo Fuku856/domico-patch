@@ -127,8 +127,9 @@
 
 .end method
 
-# 自動送信の直後に呼ばれ、結果確認のためポーリングを再開する。
-# 直前の clearPending() が pendingFragment を null にしているので張り直す。
+# 指定の Fragment を見るようにしてポーリングを (再) 開始する。
+# 自動送信の直後 (直前の clearPending() が pendingFragment を null にしている) と、
+# 画面が作り直されたとき (rebind) に使う。
 .method static startConfirmPolling(Lvn/com/bravesoft/androidapp/ui/HomeFragment;)V
     .locals 4
 
@@ -154,6 +155,31 @@
     const-wide/32 v2, 0x7530
 
     invoke-virtual {v0, v1, v2, v3}, Landroid/os/Handler;->postDelayed(Ljava/lang/Runnable;J)Z
+
+    :ret
+    return-void
+
+.end method
+
+
+# HomeFragment が作り直されていたら (Intent によるタスクの作り直しなど)、ポーリング先を
+# 新しい方へ張り替える。古い方は isAdded()==false のままで取り直せず、GC されると
+# ポーリング自体が止まる。同じ Fragment なら何もしない (30 秒の起点をずらさない)。
+.method private static rebind(Lvn/com/bravesoft/androidapp/ui/HomeFragment;)V
+    .locals 1
+
+    sget-object v0, Lvn/com/bravesoft/androidapp/patch/PatchAutoCheckin;->pendingFragment:Ljava/lang/ref/WeakReference;
+
+    if-eqz v0, :bind
+
+    invoke-virtual {v0}, Ljava/lang/ref/WeakReference;->get()Ljava/lang/Object;
+
+    move-result-object v0
+
+    if-eq v0, p0, :ret
+
+    :bind
+    invoke-static {p0}, Lvn/com/bravesoft/androidapp/patch/PatchAutoCheckin;->startConfirmPolling(Lvn/com/bravesoft/androidapp/ui/HomeFragment;)V
 
     :ret
     return-void
@@ -303,7 +329,21 @@
 
     const/4 v2, -0x1
 
-    if-eq v0, v2, :ret
+    if-ne v0, v2, :have_pending
+
+    # 保留は無くても、自動送信の結果確認待ちならポーリング先は要る
+    invoke-static {}, Lvn/com/bravesoft/androidapp/patch/PatchNotify;->isAwaiting()Z
+
+    move-result v1
+
+    if-eqz v1, :ret
+
+    invoke-static {p0}, Lvn/com/bravesoft/androidapp/patch/PatchAutoCheckin;->rebind(Lvn/com/bravesoft/androidapp/ui/HomeFragment;)V
+
+    goto :ret
+
+    :have_pending
+    invoke-static {p0}, Lvn/com/bravesoft/androidapp/patch/PatchAutoCheckin;->rebind(Lvn/com/bravesoft/androidapp/ui/HomeFragment;)V
 
     # v0 = pending reservation id
 

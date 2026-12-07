@@ -9,6 +9,9 @@ patch_apk.py が公式 APK へ **追加** する(classes5.dex 等)。
 コンパイル用スタブ(module/stubs)は classpath にだけ載せ、d8 には渡さない。
 よって dex には入らず、実行時は公式 APK 内の本物のクラスが解決される。
 
+同梱ライブラリ(module/libs/*.jar)は classpath に載せたうえで d8 の入力にも渡し、
+パッチ本体と同じ dex に入れる(例: ダークモードが使う HiddenApiBypass)。
+
 依存ツール(自動検出 + 環境変数/引数で上書き可):
   - javac       : $JAVA_HOME/bin/javac もしくは PATH
   - android.jar : --android-jar / $ANDROID_SDK_ROOT/platforms/android-*/android.jar
@@ -36,6 +39,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODULE_DIR = os.path.join(ROOT, "module")
 SRC_DIR = os.path.join(MODULE_DIR, "src")
 STUB_DIR = os.path.join(MODULE_DIR, "stubs")
+LIBS_DIR = os.path.join(MODULE_DIR, "libs")
 
 # パッチ本体が想定する最低 API レベル。公式 APK の minSdkVersion と一致させる。
 MIN_API = 26
@@ -56,6 +60,48 @@ def run(cmd):
     p = subprocess.run(cmd)
     if p.returncode != 0:
         raise SystemExit(f"command failed ({p.returncode}): {os.path.basename(str(cmd[0]))}")
+
+
+# ---- argument files --------------------------------------------------------
+#
+# Windows のコマンドライン上限は d8.bat (cmd.exe 経由) で 8,191 文字しかない。
+# ソースや .class を引数に並べると、クラス数や作業フォルダのパス長に比例して
+# 超えるため、ファイル一覧は @argfile で渡す。書式は javac と d8 で異なる。
+
+def write_javac_argfile(path, args):
+    """javac 用の @argfile を書き、コマンドラインに置く "@path" を返す。
+
+    javac は空白で引数を区切るので全体を引用符で囲む。引用符の中では
+    バックスラッシュがエスケープ文字になる (Windows のパス区切りは二重化が要る)。
+    読み取りは JVM の既定文字コードなので、呼び出し側で UTF-8 に固定すること。
+    """
+    quoted = ('"' + a.replace("\\", "\\\\").replace('"', '\\"') + '"' for a in args)
+    return _write_lines(path, quoted)
+
+
+def write_d8_argfile(path, args):
+    """d8 用の @argfile を書き、コマンドラインに置く "@path" を返す。
+
+    d8 は 1 行をそのまま 1 引数にする。引用符やエスケープは解釈しないが、
+    空行や行頭 '#' はコメントとして無視されるため、絶対パス等を渡す前提で
+    解釈が変わる行はここで弾く。
+    """
+    lines = list(args)
+    for a in lines:
+        if not a or a.startswith(("#", "@")):
+            raise ValueError(f"unsupported d8 argfile entry: {a!r}")
+    return _write_lines(path, lines)
+
+
+def _write_lines(path, lines):
+    out = []
+    for line in lines:
+        if "\n" in line or "\r" in line:
+            raise ValueError(f"argfile entry must not contain newline: {line!r}")
+        out.append(line + "\n")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.writelines(out)
+    return "@" + path
 
 
 def java_string(s):
@@ -220,7 +266,8 @@ def main():
     ap.add_argument("--build-tools", help="d8 を含む build-tools ディレクトリ")
     args = ap.parse_args()
 
-    work = args.work or os.path.join(ROOT, "work", "module")
+    # 絶対パスに正規化し、相対 --work が '#' 等で始まって d8.args でコメント扱いされるのを防ぐ
+    work = os.path.abspath(args.work) if args.work else os.path.join(ROOT, "work", "module")
     gen_dir = os.path.join(work, "gen")
     stub_classes = os.path.join(work, "stub-classes")
     out_classes = os.path.join(work, "classes")
@@ -228,6 +275,11 @@ def main():
     for d in (gen_dir, stub_classes, out_classes, dex_dir):
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d, exist_ok=True)
+    for name in ("javac-stubs.args", "javac-module.args", "d8.args"):
+        try:
+            os.remove(os.path.join(work, name))
+        except FileNotFoundError:
+            pass
 
     javac = find_javac()
     android_jar = find_android_jar(args.android_jar)
@@ -243,27 +295,38 @@ def main():
     stub_srcs = java_sources(STUB_DIR)
     check_no_stub_shadowing(java_sources(SRC_DIR), stub_srcs)
     cp = [android_jar]
+    # -J-Dfile.encoding は @argfile を UTF-8 で読ませるため (JDK 17 以前の
+    # 日本語 Windows は既定が CP932 で、非 ASCII のパスを読めない)。
+    javac_cmd = [
+        javac, "-J-Dfile.encoding=UTF-8",
+        "--release", JAVA_RELEASE, "-encoding", "UTF-8",
+        "-nowarn", "-Xlint:-options",
+    ]
     if stub_srcs:
-        run([
-            javac, "--release", JAVA_RELEASE, "-encoding", "UTF-8",
-            "-nowarn", "-Xlint:-options",
+        run(javac_cmd + [
             "-classpath", android_jar,
-            "-d", stub_classes, *stub_srcs,
+            "-d", stub_classes,
+            write_javac_argfile(os.path.join(work, "javac-stubs.args"), stub_srcs),
         ])
         cp.append(stub_classes)
         log(f"stubs: {len(stub_srcs)} source(s) -> {len(class_files(stub_classes))} class(es)")
     else:
         log("stubs: なし (android.jar のみで足りるクラスだけ)")
 
+    # 同梱ライブラリ: javac の classpath と d8 の入力の両方に渡す
+    libs = sorted(glob.glob(os.path.join(LIBS_DIR, "*.jar")))
+    cp.extend(libs)
+    if libs:
+        log("libs: " + ", ".join(os.path.basename(p) for p in libs))
+
     # 2) パッチ本体をコンパイル
     srcs = java_sources(SRC_DIR, gen_dir)
     if not srcs:
         raise SystemExit(f"no java sources under {SRC_DIR}")
-    run([
-        javac, "--release", JAVA_RELEASE, "-encoding", "UTF-8",
-        "-nowarn", "-Xlint:-options",
+    run(javac_cmd + [
         "-classpath", os.pathsep.join(cp),
-        "-d", out_classes, *srcs,
+        "-d", out_classes,
+        write_javac_argfile(os.path.join(work, "javac-module.args"), srcs),
     ])
     classes = class_files(out_classes)
     log(f"module: {len(srcs)} source(s) -> {len(classes)} class(es)")
@@ -272,7 +335,10 @@ def main():
     d8_cmd = [d8, "--release", "--min-api", str(MIN_API), "--lib", android_jar]
     if stub_srcs:
         d8_cmd += ["--classpath", stub_classes]
-    d8_cmd += ["--output", dex_dir, *classes]
+    d8_cmd += [
+        "--output", dex_dir,
+        write_d8_argfile(os.path.join(work, "d8.args"), [*classes, *libs]),
+    ]
     run(d8_cmd)
 
     produced = sorted(glob.glob(os.path.join(dex_dir, "*.dex")))

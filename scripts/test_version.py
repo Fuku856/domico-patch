@@ -130,7 +130,7 @@ class OneReleaseOneBumpTests(unittest.TestCase):
 
 
 class DevSeqTests(unittest.TestCase):
-    """dev プレリリース連番は既存 patch-v{X.Y.Z}-dev.* タグの最大 + 1。"""
+    """dev プレリリース連番は既存 dev タグ(新旧両形式)の最大 + 1。"""
 
     def setUp(self):
         self._real_git = version._git
@@ -147,29 +147,62 @@ class DevSeqTests(unittest.TestCase):
 
     def test_no_existing_tags_starts_at_one(self):
         self._stub_tags("")
-        self.assertEqual(version.dev_seq((0, 6, 0)), 1)
+        self.assertEqual(version.dev_seq((0, 6, 0), (0, 5, 0)), 1)
 
     def test_legacy_suffixless_tag_counts_as_zero(self):
         # 旧形式 patch-v0.6.0-dev(連番なし)が残っていても次は 1
         self._stub_tags("patch-v0.6.0-dev\n")
-        self.assertEqual(version.dev_seq((0, 6, 0)), 1)
+        self.assertEqual(version.dev_seq((0, 6, 0), (0, 5, 0)), 1)
 
     def test_next_is_max_plus_one(self):
         self._stub_tags("patch-v0.6.0-dev\npatch-v0.6.0-dev.1\npatch-v0.6.0-dev.2\n")
-        self.assertEqual(version.dev_seq((0, 6, 0)), 3)
+        self.assertEqual(version.dev_seq((0, 6, 0), (0, 5, 0)), 3)
 
     def test_out_of_order_tags(self):
         self._stub_tags("patch-v0.6.0-dev.3\npatch-v0.6.0-dev.1\n")
-        self.assertEqual(version.dev_seq((0, 6, 0)), 4)
+        self.assertEqual(version.dev_seq((0, 6, 0), (0, 5, 0)), 4)
 
     def test_other_versions_are_ignored(self):
         # glob が緩くても、別版のタグは連番に影響しない
         self._stub_tags("patch-v0.7.0-dev.9\npatch-v0.6.0-dev.1\n")
-        self.assertEqual(version.dev_seq((0, 6, 0)), 2)
+        self.assertEqual(version.dev_seq((0, 6, 0), (0, 5, 0)), 2)
 
     def test_malformed_tags_are_ignored(self):
         self._stub_tags("patch-v0.6.0-dev.x\npatch-v0.6.0-devfoo\nrandom\n")
-        self.assertEqual(version.dev_seq((0, 6, 0)), 1)
+        self.assertEqual(version.dev_seq((0, 6, 0), (0, 5, 0)), 1)
+
+    def test_release_form_tags_are_counted_across_base_versions(self):
+        self._stub_tags("v1.5.6-500.2\nv1.5.7-500.3\n")
+        self.assertEqual(version.dev_seq((0, 6, 0), (0, 5, 0)), 4)
+
+    def test_stable_and_other_build_numbers_are_ignored(self):
+        # 本番タグ(連番なし)と別の本番を基準にした dev タグは数えない
+        self._stub_tags("v1.5.6-500\nv1.5.6-600.9\nv1.5.6-1500.8\nv1.5.6-0\n")
+        self.assertEqual(version.dev_seq((0, 6, 0), (0, 5, 0)), 1)
+
+    def test_sequence_survives_change_of_next_version(self):
+        # patch 予定(0.5.1)で打った後に feat が入って 0.6.0 になっても戻らない
+        self._stub_tags("v1.5.6-500.2\n")
+        self.assertEqual(version.dev_seq((0, 6, 0), (0, 5, 0)), 3)
+
+    def test_old_forms_share_one_sequence(self):
+        self._stub_tags("patch-v0.11.0-dev.3\nv1.5.6-1100-dev.4\n")
+        self.assertEqual(version.dev_release_tag("1.5.6", (0, 11, 0), (0, 10, 0)),
+                         "v1.5.6-1000.5")
+
+    def test_dev_tag_has_no_dev_word(self):
+        # ObtainX は `dev` を含むと 1.5.6 より古い版と判定する
+        self._stub_tags("")
+        self.assertEqual(version.dev_release_tag("1.5.6", (0, 11, 0), (0, 10, 0)),
+                         "v1.5.6-1000.1")
+
+    def test_prev_dev_tag_is_highest_seq(self):
+        self._stub_tags("v1.5.6-1000.5\nv1.5.6-1100-dev.4\n")
+        self.assertEqual(version.prev_dev_tag((0, 11, 0), (0, 10, 0)), "v1.5.6-1000.5")
+
+    def test_prev_dev_tag_none_when_no_tags(self):
+        self._stub_tags("")
+        self.assertIsNone(version.prev_dev_tag((0, 11, 0), (0, 10, 0)))
 
 
 class TagRegexTests(unittest.TestCase):
@@ -256,7 +289,8 @@ class CliffTagPatternTests(unittest.TestCase):
                 self.assertIsNone(self.pattern.search(t))
 
     def test_base_following_tags_are_not_boundaries(self):
-        for t in ("v1.5.4-patch", "v1.5.4-official", "v1.5.4-dev", "v1.5.6-1000", "v1.5.6-0"):
+        for t in ("v1.5.4-patch", "v1.5.4-official", "v1.5.4-dev", "v1.5.6-1000", "v1.5.6-0",
+                  "v1.5.6-1000.5"):
             with self.subTest(tag=t):
                 self.assertIsNone(self.pattern.search(t))
 

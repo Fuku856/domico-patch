@@ -19,6 +19,30 @@ Domico 非公式パッチ群の smali 適用スクリプト。
      (タップで設定ダイアログ)。
   7. 下部ナビ長押し導線(MainTabHostFragment.init): 「メニュー」タブ長押しで
      設定ダイアログを開く(PatchSettingsEntry.installNav)。
+  8. 時間外チェックイン(HomeFragment.showUICheckIn): 時間外のボタンを
+     PatchCheckIn.enableOutOfTime で押下可能にし、タップ時に confirmOutOfTime で
+     確認ダイアログを出す(既定オフ)。
+  9. 時間外チェックインの応答差し替え(AppModule.provideRetrofit): OkHttp クライアントへ
+     PatchCheckInBypass のインターセプタを追加する。時間外チェックインが ON のとき、
+     サーバーが E1015 で拒否した送信を端末側で成功応答に差し替えて表示する
+     (サーバーにチェックインは記録されない)。
+  10. 開始時間での自動チェックイン(HomeFragment): 時間外チェックインの子機能(既定オフ)。
+  11. Push ペイロード保存(MyFirebaseMessagingService.onMessageReceived):
+     PatchPushDump.dump を差し込む(push_debug_log が true のときだけ記録)。
+  12. 強制アップデート スキップ(MainActivity.observeViewModel の ForceUpdateDTO 観測ラムダ)。
+  13. テーマカラーの自由選択(ThemeUtils): テーマ色の取得を PatchThemeColor 経由にし、
+     カスタム色に対応させる。
+  14. 同上(ChangeColorDialog): カスタム色の枠を追加し、選択をフックする。
+  15. 同上(NoticeFragment): タブ色を PatchThemeColor.applyNoticeTabs で合わせる。
+  16. 起動時間の短縮(SplashFragment): 更新確認後の handler.postDelayed(runnable, 1000L)
+     の遅延値を PatchSplash.delay で差し替え、PatchPrefs.splashNoWait のとき 0 にする。
+  17. チェックイン画面を直接開く(MainActivity.onNewIntent / HomeFragment の
+     献立応答の観測ラムダ): PatchOpenCheckin を呼び、Intent の extra で要求されて
+     いるとき、サーバー応答に応じて公式の完了画面を開くか、ホームの
+     checkInAction (反射で呼ぶので、存在をここで確かめる) を呼ぶ。
+
+番号は本ファイル内の節番号("# ---- patch N")で、README / docs/patch-notes.md の
+見出し番号とは独立している(各文書は機能の並びで番号を振る)。
 
 設計方針(公式更新で再適用しやすくする):
   - 行番号ではなく「クラス + メソッド + 命令パターン」をアンカーにする。
@@ -56,6 +80,11 @@ REL_MENU = os.path.join("vn", "com", "bravesoft", "androidapp", "ui", "MenuFragm
 REL_TABHOST = os.path.join("vn", "com", "bravesoft", "androidapp", "ui", "MainTabHostFragment.smali")
 REL_HOME = os.path.join("vn", "com", "bravesoft", "androidapp", "ui", "HomeFragment.smali")
 REL_FCM = os.path.join("vn", "com", "bravesoft", "androidapp", "service", "MyFirebaseMessagingService.smali")
+REL_MAINACTIVITY = os.path.join("vn", "com", "bravesoft", "androidapp", "MainActivity.smali")
+REL_THEMEUTILS = os.path.join("vn", "com", "bravesoft", "androidapp", "utils", "ThemeUtils.smali")
+REL_CHANGECOLORDIALOG = os.path.join("vn", "com", "bravesoft", "androidapp", "ui", "ChangeColorDialog.smali")
+REL_NOTICE = os.path.join("vn", "com", "bravesoft", "androidapp", "ui", "NoticeFragment.smali")
+REL_SPLASH = os.path.join("vn", "com", "bravesoft", "androidapp", "ui", "SplashFragment.smali")
 
 # マーカー(冪等判定)
 M_TOAST = "# domico-patch: gated login-toast click-through"
@@ -69,6 +98,13 @@ M_CHECKIN_CONFIRM = "# domico-patch: out-of-time check-in confirm gate"
 M_CHECKIN_BYPASS = "# domico-patch: E1015 bypass interceptor"
 M_AUTOCHECKIN_FIRE = "# domico-patch: auto check-in fire on showUICheckIn"
 M_PUSHLOG = "# domico-patch: dump push payload to on-device file (gated)"
+M_FORCEUPDATE = "# domico-patch: skip force-update dialog (gated)"
+M_THEMEUTILS = "# domico-patch: custom theme color"
+M_CHANGEDIALOG = "# domico-patch: custom color swatch & hook in ChangeColorDialog"
+M_THEMENOTICE = "# domico-patch: custom theme color on notice tabs"
+M_SPLASH = "# domico-patch: splash fixed-wait skip (gated)"
+M_OPENCHECKIN_INTENT = "# domico-patch: open check-in screen (new intent)"
+M_OPENCHECKIN_MENU = "# domico-patch: open check-in screen (menu response)"
 
 
 def log(m):
@@ -664,6 +700,675 @@ def patch_pushlog(base_dir, check_only):
     return True, True, "injected PatchPushDump.dump into onMessageReceived"
 
 
+# ---- patch 12: MainActivity force-update dialog skip -----------------------
+
+# MainActivity.observeViewModel 内の onForceUpdateApp 観測ラムダを対象にする。
+# ラムダ連番($lambda$4 等)は版更新でずれ得るため、引数シグネチャ
+# (MainActivity, ForceUpdateDTO)V かつ本体に ForceUpdateDTO.isForceUpdate() を
+# 含む private static final メソッドを走査して一意に特定する。
+FORCEUPDATE_METHOD_RE = re.compile(
+    r"^\.method\s+private\s+static\s+final\s+\S+\("
+    r"Lvn/com/bravesoft/androidapp/MainActivity;"
+    r"Lvn/com/bravesoft/androidapp/model/ForceUpdateDTO;\)V\s*$"
+)
+ISFORCEUPDATE_CALL = (
+    "Lvn/com/bravesoft/androidapp/model/ForceUpdateDTO;"
+    "->isForceUpdate()Ljava/lang/Boolean;"
+)
+TOVERSIONAPP_CALL = (
+    "Lvn/com/bravesoft/androidapp/ext/StringExtensionKt;"
+    "->toVersionApp(Ljava/lang/String;)I"
+)
+IFLE_RE = re.compile(r"^(\s*)if-le\s+(v\d+),\s*(v\d+),\s*(:\S+)\s*$")
+FORCEUPDATE_DTO_DESC = "Lvn/com/bravesoft/androidapp/model/ForceUpdateDTO;"
+MOVE_RESULT_RE = re.compile(r"^\s*move-result\s+(v\d+)\s*$")
+INSN_RE = re.compile(r"^\s*([a-z][a-z0-9/-]*)\s+([vp]\d+)\b")
+# 第 1 オペランドが書き込み先にならない命令(これ以外は第 1 オペランドへ書く)。
+NON_DEST_OPCODE_PREFIXES = (
+    "invoke-", "if-", "iput", "sput", "aput", "return", "throw", "monitor-",
+    "goto", "packed-switch", "sparse-switch", "fill-array-data", "filled-new-array",
+)
+
+
+def _move_result_reg(seg, start, end):
+    """seg[start+1:end] で最初に現れる `move-result vN` の vN を返す(無ければ None)。"""
+    for idx in range(start + 1, end):
+        m = MOVE_RESULT_RE.match(seg[idx])
+        if m:
+            return m.group(1)
+    return None
+
+
+def _first_param_write(seg, regs):
+    """seg 内で regs のいずれかへ書き込む最初の命令のレジスタ名を返す(無ければ None)。"""
+    for ln in seg:
+        m = INSN_RE.match(ln)
+        if not m:
+            continue
+        opcode, reg = m.group(1), m.group(2)
+        if reg in regs and not opcode.startswith(NON_DEST_OPCODE_PREFIXES):
+            return reg
+    return None
+
+
+def patch_forceupdate(base_dir, check_only):
+    _root, path = find_smali_dir(base_dir, REL_MAINACTIVITY)
+    if not path:
+        return False, False, "MainActivity.smali not found"
+    lines = read_lines(path)
+    if M_FORCEUPDATE in "".join(lines):
+        return True, False, "already patched - skipped"
+
+    candidates = []
+    i = 0
+    while i < len(lines):
+        if FORCEUPDATE_METHOD_RE.match(lines[i]):
+            s, e = i, None
+            for j in range(s + 1, len(lines)):
+                if lines[j].startswith(".end method"):
+                    e = j
+                    break
+            if e is not None and any(ISFORCEUPDATE_CALL in lines[k] for k in range(s, e + 1)):
+                candidates.append((s, e))
+            i = (e + 1) if e is not None else (i + 1)
+            continue
+        i += 1
+
+    if len(candidates) != 1:
+        return (
+            False,
+            False,
+            f"expected 1 ForceUpdateDTO observer method in MainActivity, found {len(candidates)}",
+        )
+
+    ms, me = candidates[0]
+    seg = lines[ms : me + 1]
+    ifu_idx = next(idx for idx, ln in enumerate(seg) if ISFORCEUPDATE_CALL in ln)
+    tv_indices = [idx for idx in range(ifu_idx + 1, len(seg)) if TOVERSIONAPP_CALL in seg[idx]]
+    if len(tv_indices) < 2:
+        return False, False, "anchor toVersionApp(String)I pair not found in ForceUpdateDTO observer"
+
+    # 比較は「公式要求版 toVersionApp → 自版 toVersionApp → if-le」の並び。
+    # 後続の分岐に toVersionApp が増えても誤爆しないよう先頭 2 回だけを使い、
+    # if-le のオペランドがその 2 つの戻り値であることまで確かめる。
+    tv_remote, tv_self = tv_indices[0], tv_indices[1]
+    reg_remote = _move_result_reg(seg, tv_remote, tv_self)
+    reg_self = _move_result_reg(seg, tv_self, min(tv_self + 6, len(seg)))
+    anchor = indent = reg_ver = reg_cmp = pass_label = None
+    for idx in range(tv_self + 1, min(tv_self + 10, len(seg))):
+        m = IFLE_RE.match(seg[idx])
+        if m:
+            anchor, indent, reg_ver, reg_cmp, pass_label = (
+                idx, m.group(1), m.group(2), m.group(3), m.group(4)
+            )
+            break
+    if anchor is None:
+        return False, False, "anchor if-le after toVersionApp not found in ForceUpdateDTO observer"
+    if (reg_ver, reg_cmp) != (reg_remote, reg_self):
+        return (
+            False,
+            False,
+            f"if-le operands {reg_ver},{reg_cmp} do not match toVersionApp results "
+            f"{reg_remote},{reg_self} in ForceUpdateDTO observer",
+        )
+
+    if not any(ln.strip() == pass_label for ln in seg[anchor + 1 :]):
+        return False, False, f"target pass label {pass_label} not found in ForceUpdateDTO observer"
+
+    # ゲートには p0 (MainActivity) / p1 (ForceUpdateDTO) をそのまま渡す。R8 が
+    # アンカーより前で p0/p1 をスクラッチに再利用していると型不一致で
+    # VerifyError になり MainActivity ごと起動不能になるため、確実に FAIL させる。
+    clobbered = _first_param_write(seg[1:anchor], ("p0", "p1"))
+    if clobbered:
+        return (
+            False,
+            False,
+            f"{clobbered} is overwritten before the if-le anchor in ForceUpdateDTO observer",
+        )
+
+    if check_only:
+        return (
+            True,
+            False,
+            f"would gate force-update dialog (scratch={reg_ver}, pass={pass_label}) [dry-run]",
+        )
+
+    inj = [
+        f"{indent}{M_FORCEUPDATE}\n",
+        # p0/p1 は .locals 数次第で v16 以上になり得る(非 range 形式は v15 まで)。
+        # 連番の 2 引数なので /range 形式にして常に組めるようにする。
+        f"{indent}invoke-static/range {{p0 .. p1}}, "
+        f"Lvn/com/bravesoft/androidapp/patch/PatchForceUpdate;->"
+        f"shouldSkip(Landroid/app/Activity;{FORCEUPDATE_DTO_DESC})Z\n",
+        f"{indent}move-result {reg_ver}\n",
+        f"{indent}if-nez {reg_ver}, {pass_label}\n",
+    ]
+    seg[anchor + 1 : anchor + 1] = inj
+    lines[ms : me + 1] = seg
+    write_lines(path, lines)
+    return True, True, f"gated force-update dialog (scratch={reg_ver}, pass={pass_label})"
+
+
+# ---- patch 13: ThemeUtils custom theme color -------------------------------
+
+CHECK_CTX_RE = re.compile(
+    r"^(\s*)invoke-static\s*\{p1,\s*(v\d+)\}\,\s*"
+    r"Lkotlin/jvm/internal/Intrinsics;->checkNotNullParameter"
+    r"\(Ljava/lang/Object;Ljava/lang/String;\)V\s*$"
+)
+GET_THEMEID_RE = re.compile(
+    r"^(\s*)invoke-virtual\s*\{[vp]\d+\}\,\s*"
+    r"Lvn/com/bravesoft/androidapp/helper/UserCtrl;->getThemeId\(\)I\s*$"
+)
+PKG_THEME = "Lvn/com/bravesoft/androidapp/patch/PatchThemeColor;"
+CSL_DESC = "Landroid/content/res/ColorStateList;"
+
+# (method_name, return_desc, fallback_if_zero)
+THEME_CTX_METHODS = [
+    ("getColor", "I", False),
+    ("getColorBottomBar", "I", False),
+    ("getBackgroundColor", "I", False),
+    ("buttonBgColor", CSL_DESC, False),
+    ("buttonTextColor", "I", False),
+    ("buttonIconColor", "I", False),
+    ("buttonCancel", "I", True),
+    ("buttonCancelLabelColor", "I", True),
+    ("getBgMessageChat", CSL_DESC, False),
+    ("getColorMessageChat", "I", False),
+]
+
+# (method_name, preview_helper_name)
+THEME_PREVIEW_METHODS = [
+    ("getBtnBackground", "getPreviewColor"),
+    ("buttonTextColorV2", "getPreviewTextColor"),
+]
+
+THEME_REMAP_METHODS = [
+    "buttonFavoriteBg",
+    "getIconEditTemplate",
+    "getIconRemoveTemplate",
+]
+
+
+def patch_themeutils(base_dir, check_only):
+    _root, path = find_smali_dir(base_dir, REL_THEMEUTILS)
+    if not path:
+        return False, False, "ThemeUtils.smali not found"
+    lines = read_lines(path)
+    if M_THEMEUTILS in "".join(lines):
+        return True, False, "already patched - skipped"
+
+    hooked = 0
+
+    # 1) 単一 Context 引数メソッドの先頭ガード
+    for mname, ret_desc, fallback_zero in THEME_CTX_METHODS:
+        sig = f".method public final {mname}(Landroid/content/Context;){ret_desc}"
+        start, end = method_bounds(lines, sig)
+        if start is None or end is None:
+            return False, False, f"ThemeUtils.{mname} not found"
+        seg = lines[start : end + 1]
+        anchor = indent = scratch = None
+        for j, ln in enumerate(seg):
+            m = CHECK_CTX_RE.match(ln)
+            if m:
+                anchor, indent, scratch = j, m.group(1), m.group(2)
+                break
+        if anchor is None:
+            return False, False, f"checkNotNullParameter anchor not found in ThemeUtils.{mname}"
+        is_obj = ret_desc.startswith("L")
+        mv_op = "move-result-object" if is_obj else "move-result"
+        ret_op = "return-object" if is_obj else "return"
+        lbl = f":domico_theme_orig_{mname}"
+        marker = M_THEMEUTILS if hooked == 0 else f"{M_THEMEUTILS} ({mname})"
+        inj = [
+            f"{indent}{marker}\n",
+            f"{indent}sget-boolean {scratch}, Lvn/com/bravesoft/androidapp/patch/PatchPrefs;->customThemeEnabled:Z\n",
+            f"{indent}if-eqz {scratch}, {lbl}\n",
+            f"{indent}invoke-static {{p1}}, {PKG_THEME}->{mname}(Landroid/content/Context;){ret_desc}\n",
+            f"{indent}{mv_op} {scratch}\n",
+        ]
+        if fallback_zero:
+            inj.append(f"{indent}if-eqz {scratch}, {lbl}\n")
+        inj += [
+            f"{indent}{ret_op} {scratch}\n",
+            f"{indent}{lbl}\n",
+        ]
+        if not check_only:
+            seg[anchor + 1 : anchor + 1] = inj
+            lines[start : end + 1] = seg
+        hooked += 1
+
+    # 2) ChangeColorDialog プレビュー用の (Context, int) -> int メソッド
+    for mname, helper in THEME_PREVIEW_METHODS:
+        sig = f".method public final {mname}(Landroid/content/Context;I)I"
+        start, end = method_bounds(lines, sig)
+        if start is None or end is None:
+            return False, False, f"ThemeUtils.{mname}(Context, I) not found"
+        seg = lines[start : end + 1]
+        anchor = indent = scratch = None
+        for j, ln in enumerate(seg):
+            m = CHECK_CTX_RE.match(ln)
+            if m:
+                anchor, indent, scratch = j, m.group(1), m.group(2)
+                break
+        if anchor is None:
+            return False, False, f"checkNotNullParameter anchor not found in ThemeUtils.{mname}"
+        lbl = f":domico_theme_orig_{mname}"
+        inj = [
+            f"{indent}{M_THEMEUTILS} ({mname})\n",
+            f"{indent}const/16 {scratch}, -0x64\n",
+            f"{indent}if-ne p2, {scratch}, {lbl}\n",
+            f"{indent}invoke-static {{}}, {PKG_THEME}->{helper}()I\n",
+            f"{indent}move-result {scratch}\n",
+            f"{indent}return {scratch}\n",
+            f"{indent}{lbl}\n",
+        ]
+        if not check_only:
+            seg[anchor + 1 : anchor + 1] = inj
+            lines[start : end + 1] = seg
+        hooked += 1
+
+    # 3) プリセット別 PNG セレクタ等を返すメソッドの themeId リマップ
+    for mname in THEME_REMAP_METHODS:
+        sig = f".method public final {mname}(Landroid/content/Context;)I"
+        start, end = method_bounds(lines, sig)
+        if start is None or end is None:
+            return False, False, f"ThemeUtils.{mname} not found"
+        seg = lines[start : end + 1]
+        gt_idx = indent = res_reg = None
+        for j, ln in enumerate(seg):
+            m = GET_THEMEID_RE.match(ln)
+            if m:
+                indent = m.group(1)
+                for k in range(j + 1, min(j + 6, len(seg))):
+                    mr = re.match(r"^\s*move-result\s+([vp]\d+)\s*$", seg[k])
+                    if mr:
+                        gt_idx, res_reg = k, mr.group(1)
+                        break
+                break
+        if gt_idx is None:
+            return False, False, f"UserCtrl->getThemeId() move-result not found in ThemeUtils.{mname}"
+        inj = [
+            f"{indent}{M_THEMEUTILS} ({mname})\n",
+            f"{indent}invoke-static {{{res_reg}}}, {PKG_THEME}->remapPresetThemeId(I)I\n",
+            f"{indent}move-result {res_reg}\n",
+        ]
+        if not check_only:
+            seg[gt_idx + 1 : gt_idx + 1] = inj
+            lines[start : end + 1] = seg
+        hooked += 1
+
+    if check_only:
+        return True, False, f"would hook {hooked} ThemeUtils method(s) [dry-run]"
+    write_lines(path, lines)
+    return True, True, f"hooked {hooked} ThemeUtils method(s) for custom theme color"
+
+
+# ---- patch 14: ChangeColorDialog custom swatch & hook ----------------------
+
+def patch_changecolordialog(base_dir, check_only):
+    _root, path = find_smali_dir(base_dir, REL_CHANGECOLORDIALOG)
+    if not path:
+        return False, False, "ChangeColorDialog.smali not found"
+    lines = read_lines(path)
+    start, end = method_bounds(
+        lines, ".method public onViewCreated(Landroid/view/View;Landroid/os/Bundle;)V"
+    )
+    if start is None or end is None:
+        return False, False, "ChangeColorDialog.onViewCreated not found"
+    if M_CHANGEDIALOG in "".join(lines[start : end + 1]):
+        return True, False, "already patched - skipped"
+    ret_idx = None
+    indent = "    "
+    for j in range(end, start, -1):
+        m = re.match(r"^(\s*)return-void\s*$", lines[j])
+        if m:
+            ret_idx, indent = j, m.group(1)
+            break
+    if ret_idx is None:
+        return False, False, "return-void not found in ChangeColorDialog.onViewCreated"
+    if check_only:
+        return True, False, "would inject PatchChangeColorHook.install [dry-run]"
+    # 非 static + 2 引数 = 3 param regs。スクラッチ v0 のため locals>=1 / registers>=4 を保証。
+    for j in range(start, end + 1):
+        m = REGDIRECTIVE_RE.match(lines[j])
+        if m:
+            kind, n = m.group(2), int(m.group(3))
+            if kind == "locals" and n < 1:
+                lines[j] = f"{m.group(1)}.locals 1\n"
+            elif kind == "registers" and n < 4:
+                lines[j] = f"{m.group(1)}.registers 4\n"
+            break
+    inj = [
+        f"{indent}{M_CHANGEDIALOG}\n",
+        f"{indent}iget-object v0, p0, Lvn/com/bravesoft/androidapp/ui/ChangeColorDialog;->binding:Lvn/com/bravesoft/androidapp/databinding/DialogChangeThemeColorBinding;\n",
+        f"{indent}invoke-static {{p0, v0}}, Lvn/com/bravesoft/androidapp/patch/PatchChangeColorHook;->install(Lvn/com/bravesoft/androidapp/ui/ChangeColorDialog;Lvn/com/bravesoft/androidapp/databinding/DialogChangeThemeColorBinding;)V\n",
+    ]
+    lines[ret_idx:ret_idx] = inj
+    write_lines(path, lines)
+    return True, True, "injected PatchChangeColorHook.install into ChangeColorDialog"
+
+
+# ---- patch 15: NoticeFragment custom tab colors ----------------------------
+
+def patch_noticefragment_theme(base_dir, check_only):
+    _root, path = find_smali_dir(base_dir, REL_NOTICE)
+    if not path:
+        return False, False, "NoticeFragment.smali not found"
+    lines = read_lines(path)
+    start, end = method_bounds(lines, ".method protected init(Landroid/view/View;)V")
+    if start is None or end is None:
+        return False, False, "NoticeFragment.init(View) not found"
+    if M_THEMENOTICE in "".join(lines[start : end + 1]):
+        return True, False, "already patched - skipped"
+    ret_idx = None
+    indent = "    "
+    for j in range(end, start, -1):
+        m = re.match(r"^(\s*)return-void\s*$", lines[j])
+        if m:
+            ret_idx, indent = j, m.group(1)
+            break
+    if ret_idx is None:
+        return False, False, "return-void not found in NoticeFragment.init"
+    if check_only:
+        return True, False, "would inject PatchThemeColor.applyNoticeTabs [dry-run]"
+    for j in range(start, end + 1):
+        m = REGDIRECTIVE_RE.match(lines[j])
+        if m:
+            kind, n = m.group(2), int(m.group(3))
+            if kind == "locals" and n < 1:
+                lines[j] = f"{m.group(1)}.locals 1\n"
+            elif kind == "registers" and n < 3:
+                lines[j] = f"{m.group(1)}.registers 3\n"
+            break
+    inj = [
+        f"{indent}{M_THEMENOTICE}\n",
+        f"{indent}iget-object v0, p0, Lvn/com/bravesoft/androidapp/ui/NoticeFragment;->binding:Lvn/com/bravesoft/androidapp/databinding/NoticePagerLayoutBinding;\n",
+        f"{indent}invoke-static {{v0}}, {PKG_THEME}->applyNoticeTabs(Lvn/com/bravesoft/androidapp/databinding/NoticePagerLayoutBinding;)V\n",
+    ]
+    lines[ret_idx:ret_idx] = inj
+    write_lines(path, lines)
+    return True, True, "injected PatchThemeColor.applyNoticeTabs into NoticeFragment"
+
+
+# ---- patch 16: SplashFragment fixed-wait skip ------------------------------
+
+# SplashFragment の更新確認イベント購読メソッド(onPassCheckUpdateEvent /
+# onPassUpdateEvent)は handler.postDelayed(runnable, 1000L) で processUI を
+# 予約する。遷移トリガーは残したまま、遅延値だけを PatchSplash.delay(J)J で
+# 差し替える。J 引数は 2 レジスタを占めるので、非 range 形式では
+# {handler, runnable, lo, hi}、range 形式では {vA .. vA+3} の 4 本になる。
+POSTDELAYED_SIG = "Landroid/os/Handler;->postDelayed(Ljava/lang/Runnable;J)Z"
+POSTDELAYED_RE = re.compile(
+    r"^(\s*)invoke-virtual\s*\{([vp]\d+),\s*([vp]\d+),\s*([vp]\d+),\s*([vp]\d+)\}\,\s*"
+    + re.escape(POSTDELAYED_SIG)
+    + r"\s*$"
+)
+POSTDELAYED_RANGE_RE = re.compile(
+    r"^(\s*)invoke-virtual/range\s*\{([vp])(\d+)\s*\.\.\s*([vp])(\d+)\}\,\s*"
+    + re.escape(POSTDELAYED_SIG)
+    + r"\s*$"
+)
+# 他クラスの同名フィールドに当たらないよう、宣言クラスまで含めて照合する。
+SPLASH_RUNNABLE_FIELD = "Lvn/com/bravesoft/androidapp/ui/SplashFragment;->runnable:Ljava/lang/Runnable;"
+METHOD_PARAMS_RE = re.compile(r"\(([^)]*)\)")
+REG_COUNT_RE = re.compile(r"^\s*\.(locals|registers)\s+(\d+)\s*$")
+PKG_SPLASH = "Lvn/com/bravesoft/androidapp/patch/PatchSplash;"
+SPLASH_EXPECTED_ANCHORS = 2
+MOVE_RESULT_WIDE_MAX_REG = 255  # move-result-wide vAA は 8bit
+
+
+def _parse_postdelayed(line):
+    """postDelayed 呼び出し行なら (indent, runnable_reg, lo, hi, is_range) を返す。"""
+    m = POSTDELAYED_RE.match(line)
+    if m:
+        return m.group(1), m.group(3), m.group(4), m.group(5), False
+    m = POSTDELAYED_RANGE_RE.match(line)
+    if m:
+        kind, first, kind_end, last = m.group(2), int(m.group(3)), m.group(4), int(m.group(5))
+        if kind != kind_end or last - first != 3:
+            return None
+        return m.group(1), f"{kind}{first + 1}", f"{kind}{first + 2}", f"{kind}{first + 3}", True
+    return None
+
+
+def _writes_wide(opcode):
+    """書き込み先が wide (vN と vN+1 の 2 本) になる命令か。"""
+    if opcode.startswith(("cmp-", "cmpl-", "cmpg-")):
+        return False  # long/double の比較結果は int
+    if "-to-" in opcode:
+        return opcode.endswith(("-to-long", "-to-double"))
+    return "-wide" in opcode or "-long" in opcode or "-double" in opcode
+
+
+def _param_words(method_line):
+    """.method 行の引数が占めるレジスタ数 (非 static なら this を含む)。J/D は 2 本。"""
+    m = METHOD_PARAMS_RE.search(method_line)
+    if not m:
+        return None
+    desc, i, words = m.group(1), 0, 0
+    while i < len(desc):
+        c = desc[i]
+        if c == "[":
+            while desc[i] == "[":
+                i += 1
+            if desc[i] == "L":
+                i = desc.index(";", i)
+            words += 1  # 配列は参照 1 本
+        elif c == "L":
+            i = desc.index(";", i)
+            words += 1
+        else:
+            words += 2 if c in "JD" else 1
+        i += 1
+    head = method_line.split("(", 1)[0].split()
+    return words + (0 if "static" in head else 1)
+
+
+def _method_locals(lines, method_start):
+    """メソッドのローカルレジスタ数。pN は v(locals+N) と同じレジスタを指す。"""
+    for k in range(method_start + 1, len(lines)):
+        m = REG_COUNT_RE.match(lines[k])
+        if m:
+            n = int(m.group(2))
+            if m.group(1) == "locals":
+                return n
+            params = _param_words(lines[method_start])
+            return None if params is None else n - params
+        if INSN_RE.match(lines[k]) or lines[k].startswith(".end method"):
+            return None
+    return None
+
+
+def _abs_reg(reg, locals_count):
+    """vN / pN を絶対番号へ直す。"""
+    num = int(reg[1:])
+    return num if reg[0] == "v" else locals_count + num
+
+
+def _runnable_source_is_field(lines, method_start, anchor, reg):
+    """anchor より前で reg へ最後に書き込む命令が SplashFragment.runnable の iget-object か。
+
+    直線的に後ろ向きへ走査する。ラベルに当たったら別経路から合流しうるので、
+    安全側に倒して対象外とする。wide 書き込み (vN-1 と vN の対) による上書きも見る。
+    p レジスタは v(locals+N) の別名なので、番号は絶対値に直して比べる
+    (例: 最後のローカル vK への wide 書き込みは p0 も壊す)。
+    レジスタ数が読めないメソッドは判定できないので対象外とする。
+    """
+    locals_count = _method_locals(lines, method_start)
+    if locals_count is None:
+        return False
+    target = _abs_reg(reg, locals_count)
+    for k in range(anchor - 1, method_start, -1):
+        if lines[k].lstrip().startswith(":"):
+            return False
+        m = INSN_RE.match(lines[k])
+        if not m:
+            continue
+        opcode, dest = m.group(1), m.group(2)
+        if opcode.startswith(NON_DEST_OPCODE_PREFIXES):
+            continue
+        written = _abs_reg(dest, locals_count)
+        if written == target:
+            return opcode == "iget-object" and SPLASH_RUNNABLE_FIELD in lines[k]
+        if written + 1 == target and _writes_wide(opcode):
+            return False
+    return False
+
+
+def patch_splash(base_dir, check_only):
+    _root, path = find_smali_dir(base_dir, REL_SPLASH)
+    if not path:
+        return False, False, "SplashFragment.smali not found"
+    lines = read_lines(path)
+    if M_SPLASH in "".join(lines):
+        return True, False, "already patched - skipped"
+
+    anchors = []  # (line_idx, indent, lo, hi, is_range, lo_abs)
+    method_start = None
+    for k, ln in enumerate(lines):
+        if ln.startswith(".method"):
+            method_start = k
+            continue
+        if ln.startswith(".end method"):
+            method_start = None
+            continue
+        if method_start is None:
+            continue
+        parsed = _parse_postdelayed(ln)
+        if not parsed:
+            continue
+        indent, runnable_reg, lo, hi, is_range = parsed
+        if _runnable_source_is_field(lines, method_start, k, runnable_reg):
+            # 判定済みなのでレジスタ数は読める。挿入時の上限チェック用に絶対番号を持つ。
+            lo_abs = _abs_reg(lo, _method_locals(lines, method_start))
+            anchors.append((k, indent, lo, hi, is_range, lo_abs))
+
+    if not anchors:
+        return False, False, "anchor handler.postDelayed(runnable, J) not found in SplashFragment"
+    # 購読メソッドは onPassCheckUpdateEvent / onPassUpdateEvent の 2 つ。片方だけ当たる
+    # 状態で通すと、公式更新で片側に 1 秒待ちが残っても CI が気づけないので FAIL にする。
+    if len(anchors) != SPLASH_EXPECTED_ANCHORS:
+        return False, False, (
+            f"expected {SPLASH_EXPECTED_ANCHORS} handler.postDelayed(runnable, J) "
+            f"in SplashFragment, found {len(anchors)}"
+        )
+    # 注入する move-result-wide は v0〜v255 しか指せない。range 形式の呼び出しは
+    # それより上のレジスタも使えるので、組めない形はここで FAIL にする
+    # (通すと smali のアセンブル時に分かりにくいエラーになる)。
+    for k, _indent, lo, _hi, _is_range, lo_abs in anchors:
+        if lo_abs > MOVE_RESULT_WIDE_MAX_REG:
+            return False, False, (
+                f"splash postDelayed delay register {lo} is beyond "
+                f"v{MOVE_RESULT_WIDE_MAX_REG} (move-result-wide limit) at line {k + 1}"
+            )
+    if check_only:
+        return True, False, f"would gate {len(anchors)} splash postDelayed call(s) [dry-run]"
+
+    # 末尾側から挿入してインデックスを保つ。冪等判定用マーカーは最初の呼び出しに付ける。
+    for idx in range(len(anchors) - 1, -1, -1):
+        k, indent, lo, hi, is_range, _lo_abs = anchors[idx]
+        marker = M_SPLASH if idx == 0 else f"{M_SPLASH} ({idx})"
+        # 元の呼び出しが使っていたレジスタ対をそのまま使う。非 range 形式の
+        # 元呼び出しが組めている以上 v15 以下なので、同じ形式で必ず組める。
+        args = f"{{{lo} .. {hi}}}" if is_range else f"{{{lo}, {hi}}}"
+        op = "invoke-static/range" if is_range else "invoke-static"
+        lines[k:k] = [
+            f"{indent}{marker}\n",
+            f"{indent}{op} {args}, {PKG_SPLASH}->delay(J)J\n",
+            f"{indent}move-result-wide {lo}\n",
+        ]
+    write_lines(path, lines)
+    return True, True, f"gated {len(anchors)} splash postDelayed call(s)"
+
+
+# ---- patch 17: open the check-in screens from an intent ---------------------
+
+PKG_OPENCHECKIN = "Lvn/com/bravesoft/androidapp/patch/PatchOpenCheckin;"
+SUPER_ONNEWINTENT_RE = re.compile(
+    r"^(\s*)invoke-super\s*\{p0,\s*p1\}\,\s*"
+    r"L[^;]+;->onNewIntent\(Landroid/content/Intent;\)V\s*$"
+)
+# サーバー応答の観測ラムダ。ラムダ連番は版更新でずれ得るので、名前の形と
+# 引数シグネチャで探し、setupHomeData を呼ぶものが 1 つだけであることを確かめる。
+MENU_OBSERVER_RE = re.compile(
+    r"^\.method\s+private\s+static\s+final\s+setupObserveModelView\$lambda\$\d+\("
+    r"Lvn/com/bravesoft/androidapp/ui/HomeFragment;"
+    r"Lvn/com/bravesoft/androidapp/model/MenuForDayDTO;\)Lkotlin/Unit;\s*$"
+)
+SETUPHOMEDATA_RE = re.compile(
+    r"^(\s*)invoke-direct\s*\{p0,\s*p1\}\,\s*"
+    r"Lvn/com/bravesoft/androidapp/ui/HomeFragment;->setupHomeData\("
+    r"Lvn/com/bravesoft/androidapp/model/MenuForDayDTO;\)V\s*$"
+)
+
+
+def patch_opencheckin_intent(base_dir, check_only):
+    _root, path = find_smali_dir(base_dir, REL_MAINACTIVITY)
+    if not path:
+        return False, False, "MainActivity.smali not found"
+    lines = read_lines(path)
+    if M_OPENCHECKIN_INTENT in "".join(lines):
+        return True, False, "already patched - skipped"
+    start, end = method_bounds(lines, ".method protected onNewIntent(Landroid/content/Intent;)V")
+    if start is None or end is None:
+        return False, False, "MainActivity.onNewIntent(Intent) not found"
+    for k in range(start + 1, end):
+        m = SUPER_ONNEWINTENT_RE.match(lines[k])
+        if not m:
+            continue
+        if check_only:
+            return True, False, "would hook MainActivity.onNewIntent [dry-run]"
+        indent = m.group(1)
+        lines[k + 1 : k + 1] = [
+            f"{indent}{M_OPENCHECKIN_INTENT}\n",
+            f"{indent}invoke-static {{p0, p1}}, {PKG_OPENCHECKIN}->"
+            f"onNewIntent(Landroid/app/Activity;Landroid/content/Intent;)V\n",
+        ]
+        write_lines(path, lines)
+        return True, True, "hooked MainActivity.onNewIntent"
+    return False, False, "anchor invoke-super onNewIntent not found"
+
+
+def patch_opencheckin_menu(base_dir, check_only):
+    _root, path = find_smali_dir(base_dir, REL_HOME)
+    if not path:
+        return False, False, "HomeFragment.smali not found"
+    lines = read_lines(path)
+    if M_OPENCHECKIN_MENU in "".join(lines):
+        return True, False, "already patched - skipped"
+    # PatchOpenCheckin が反射で呼ぶ。名前や引数が変わると実行時まで気付けないので落とす
+    sig = ".method private final checkInAction(" + DTO_DESC + ")V"
+    if method_bounds(lines, sig)[0] is None:
+        return False, False, "checkInAction(MenuForDayDTO) not found"
+
+    anchors = []  # (line_idx, indent)
+    in_observer = False
+    for k, ln in enumerate(lines):
+        if ln.startswith(".method"):
+            in_observer = bool(MENU_OBSERVER_RE.match(ln))
+        elif ln.startswith(".end method"):
+            in_observer = False
+        elif in_observer:
+            m = SETUPHOMEDATA_RE.match(ln)
+            if m:
+                anchors.append((k, m.group(1)))
+    if len(anchors) != 1:
+        return False, False, (
+            f"expected 1 MenuForDayDTO observer calling setupHomeData, found {len(anchors)}"
+        )
+    if check_only:
+        return True, False, "would hook the menu-for-day observer [dry-run]"
+    k, indent = anchors[0]
+    lines[k + 1 : k + 1] = [
+        f"{indent}{M_OPENCHECKIN_MENU}\n",
+        f"{indent}invoke-static {{p0, p1}}, {PKG_OPENCHECKIN}->"
+        f"onMenuForDay(Landroidx/fragment/app/Fragment;{DTO_DESC})V\n",
+    ]
+    write_lines(path, lines)
+    return True, True, "hooked the menu-for-day observer"
+
+
 # ---- driver ----------------------------------------------------------------
 
 # (名前, 関数, 対象クラスの相対 smali パス)。
@@ -682,6 +1387,13 @@ PATCHES = [
     ("checkin", patch_homefragment_checkin, REL_HOME),
     ("checkin-auto", patch_homefragment_autocheckin, REL_HOME),
     ("pushlog", patch_pushlog, REL_FCM),
+    ("force-update", patch_forceupdate, REL_MAINACTIVITY),
+    ("theme-utils", patch_themeutils, REL_THEMEUTILS),
+    ("theme-dialog", patch_changecolordialog, REL_CHANGECOLORDIALOG),
+    ("theme-notice", patch_noticefragment_theme, REL_NOTICE),
+    ("splash", patch_splash, REL_SPLASH),
+    ("open-checkin-intent", patch_opencheckin_intent, REL_MAINACTIVITY),
+    ("open-checkin-menu", patch_opencheckin_menu, REL_HOME),
 ]
 
 

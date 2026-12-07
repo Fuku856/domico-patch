@@ -79,17 +79,18 @@ v0.3.0 / base v1.5.4
 ### dev プレリリースの連番
 
 main にマージする前の dev ビルドは、版番号を進めるのではなく**プレリリース連番**で
-区別する。`N` は既存の `patch-v{X.Y.Z}-dev.*` タグの最大 + 1（無ければ 1）。
+区別する。`N` は直近の本番の後に打った dev タグの最大 + 1（無ければ 1）。
+旧形式（`patch-v*-dev.*` / `v*-*-dev.*`）のタグも連番に数える。
 
 ```
-patch-v0.6.0-dev.1  ← dev で 1 回目のプレリリース
-patch-v0.6.0-dev.2  ← コミットを積んで 2 回目
-patch-v0.6.0-dev.3
-patch-v0.6.0        ← main マージ＝本リリース（必ずここに収束する）
+v1.5.6-500        ← 直近の本リリース（パッチ版 0.5.0）
+v1.5.6-500.1      ← dev で 1 回目のプレリリース（次は 0.6.0）
+v1.5.6-500.2      ← コミットを積んで 2 回目
+v1.5.6-600        ← main マージ＝本リリース
 ```
 
 ビルドごとに別タグが残るので Releases 一覧に履歴が並び、かつ本リリースの番号は
-dev で何回ビルドしたかに左右されない。`patch-v*-dev.*` は基準タグとして数えられない
+dev で何回ビルドしたかに左右されない。dev タグは基準タグとして数えられない
 （[`version.py`](../scripts/version.py) の `_TAG_RE` が完全一致で弾く）ため、
 dev 側のビルド回数が本番の版を汚すこともない。
 
@@ -106,7 +107,7 @@ dev 側のビルド回数が本番の版を汚すこともない。
 | `v{versionName}-{N}` | `v1.5.6-1000` | **配布ビルド**（公式版 + パッチ版の組）。Obtainium が追うのはこれだけ | APK 付き・Latest | `patch.yml`（公式更新時）/ `release.yml`（パッチ版更新時） |
 | `v{versionName}-0` | `v1.5.6-0` | 公式ミラー（未加工・公式署名） | Pre-release | `patch.yml` |
 | `patch-v{X.Y.Z}` | `patch-v0.10.0` | **パッチ版**の確定（CHANGELOG 境界） | 作らない（git タグのみ） | `release.yml`（main push 時） |
-| `patch-v{X.Y.Z}-dev.{N}` | `patch-v0.6.0-dev.2` | dev プレリリース（パッチ版 X.Y.Z の検証）| Pre-release | `dev-prerelease.yml` |
+| `v{versionName}-{直近の本番のビルド番号}.{N}` | `v1.5.6-1000.5` | dev プレリリース（次のパッチ版の検証）| Pre-release | `dev-prerelease.yml` |
 
 `N` はパッチ版のビルド番号 `major*10000 + minor*100 + patch`（`0.10.0` → `1000`、
 `version.py --build-number`）。公式版とパッチ版のどちらが上がっても別タグになり、
@@ -117,15 +118,26 @@ CHANGELOG はそのビルドの Release 本文に入る。
 `^patch-v[0-9]+\.[0-9]+\.[0-9]+$` の完全一致で判定する。
 
 ### Obtainium との関係
-タグをこの形にしているのは、Obtainium（1.7.x で確認）の既定設定で更新を正しく検知させるため。
+タグをこの形にしているのは、Obtainium とその派生の ObtainX で更新を正しく検知させるため。
+dev プレリリースは「プレリリースを含める」を ON にすると追える
+（dev タグと `.apks.zip` はソースを読んだ判断で、実機未確認。ObtainX は v2.35.01 を参照）。
 
 - **先頭の `v{versionName}`**: インストール済み APK の versionName は公式と同じ（例 `1.5.6`）。
   Obtainium はタグ中で最初に出てくる `X.Y.Z` をこれと照合するので、ここが一致していないと
   「更新あり」が出続けたり（旧 `patch-v0.9.2`）、一度も出なかったりする。
+- **dev タグも `v{versionName}` で始める**: 旧 `patch-v0.11.0-dev.N` は `0.11.0` と読まれ、
+  インストール済みの `1.5.6` より古いと判定された。
+- **dev タグに `dev` を入れない**: ObtainX は `v1.5.6-1100-dev.4` を「`1.5.6` のプレリリース」と読み、
+  「デバイス上の方が新しい」（Downgrade）になる。`v1.5.6-1000.5` なら、ObtainX で入れた
+  直前の Release（`v1.5.6-1000`）より新しく、次の本番（`v1.5.6-1100`）より古いと並ぶ。
+- **ObtainX は入れた Release を覚えて比べる**: versionName はどのビルドも `1.5.6` なので、
+  ObtainX 以外で入れた直後は新旧を判定できない（本番も同じ）。一度 ObtainX から入れれば判定できる。
 - **`-{N}` が 1 つの整数**: Obtainium は `X.Y.Z-整数` を数値で比べて並べるので、同じ公式版でも
   パッチ版順に並ぶ。`v1.5.6-0.10.0` のような形だと同点になり、古い Release が選ばれる。
-- **公式ミラーは `-0` + Pre-release**: 同じ公式版のパッチ版より必ず下に並び、かつ Obtainium の
-  既定（Pre-release を無視）で選ばれない。パッチが当たらない新公式版が出ても、未パッチ版は掴まない。
+- **公式ミラーは Pre-release + 添付名 `.apks.zip`**: 現在の Obtainium の既定の並び順は公開日時で、
+  `-0` というタグだけでは下に並ぶとは限らない。`.apks` はインストール対象になるため、
+  「プレリリースを含める」を ON にした利用者が未パッチ版を掴まないよう、対象外の `.zip` にしている
+  （「ZIP を含める」を ON にした場合は除く）。
 - 旧形式 `v1.5.6-patch` / `v1.5.6-official` は同じ公式版の新タグと同点になり、古い方が選ばれるため
   Release を削除した（1.5.4 系と `patch-v0.x` は新タグより必ず下に並ぶので残している）。
 
@@ -163,12 +175,18 @@ patch_smali.py  → PatchInfo.smali の VERSION フィールドを上書き
 
 | ワークフロー | チャンネル | 役割 |
 |--------------|-----------|------|
-| [`patch.yml`](../.github/workflows/patch.yml) | `release` | 公式更新を検知して本番 `.apk` をビルドし `v{公式版}-{N}` で Release。公式ミラー `v{公式版}-0` も作る |
+| [`patch.yml`](../.github/workflows/patch.yml) | `release` | 公式更新を検知して本番 `.apk` をビルドし `v{公式版}-{N}` で Release。公式ミラー `v{公式版}-0`（添付は `.apks.zip`）も作る |
 | [`dev-prerelease.yml`](../.github/workflows/dev-prerelease.yml) | `dev` | dev のパッチを手動でプレリリース（bump あり or `force=true` 時のみビルド） |
 | [`release.yml`](../.github/workflows/release.yml) | — | main push 時に版算出 → CHANGELOG → `patch-v*` タグ → APK を `v{公式版}-{N}` で Release |
+| [`test.yml`](../.github/workflows/test.yml) | — | dev/main 向け PR と push で `scripts/test_*.py`（単体テスト）を実行。結果を表示するだけでマージは止めない |
+
+> 上の 3 つのビルド系ワークフローも、APK を作る前に同じ単体テストを実行し、落ちたらそこで止まる
+> （`patch.yml` は公式ミラーの公開後、`dev-prerelease.yml` は bump 判定の直後）。
 
 `release.yml` の動作：
 
+0. 単体テスト（`scripts/test_*.py`）を実行。落ちたらタグも Release も作らない。
+   `attach_tag` 指定の再ビルドでは、このテストは飛ばし、`build_apk` がそのタグのコードでテストする。
 1. `version.py --number-only --print-bumped` で次版と増分有無を取得。
 2. 増分が無い（`feat`/`fix` 等が前回タグ以降に無い）か、同バージョンのタグが既存ならスキップ。
 3. git-cliff で `CHANGELOG.md` を生成。
@@ -181,7 +199,8 @@ patch_smali.py  → PatchInfo.smali の VERSION フィールドを上書き
 > `workflow_dispatch` で既存の `patch-vX.Y.Z` タグを指定すれば、そのタグのコードで再ビルドもできる。
 > `docs:`/`ci:`/`chore:` のみのコミットは `bumped==0` になり、このジョブもスキップされる。
 
-> **重要**: いずれのワークフローも checkout は `fetch-depth: 0` + `fetch-tags`。
+> **重要**: 版を算出するワークフロー（`patch.yml` / `dev-prerelease.yml` / `release.yml`）の checkout は `fetch-depth: 0` + `fetch-tags`。
+> （`test.yml` は版を算出せず、テストも git をスタブ化しているので浅い checkout でよい）
 > 版算出に全履歴とタグが必要なため（shallow clone だと `0.0.0` になる）。
 
 ---
