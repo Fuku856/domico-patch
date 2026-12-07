@@ -137,7 +137,7 @@ Release の `domico-<公式版>-patch-v<パッチ版>.apk` を取得し、通常
 | 症状 | 原因 | 対処 |
 |------|------|------|
 | `was not able to retrieve AAS token` | oauth_token が失効/使用済み、二重引用符でトークン破損 | §1-2 で取り直し、PowerShell は `'...'` で囲む |
-| CI の Download で `downloaded successfully!` が出ず 0 件 | `GOOGLE_AAS_TOKEN` の値ミス（途中切れ等） | ローカルで同コマンドが通るか確認 → §2 で入れ直し |
+| CI の Download で `downloaded successfully!` が出ず 0 件 | `GOOGLE_AAS_TOKEN` の値ミス（途中切れ等）、または Google Play 側の一時的な不具合 | CI は `scripts/apkeep-retry.sh` で 10 分おきに最大 4 回まで自動で取り直す（`::warning::` が出ていれば再試行中）。4 回とも失敗したら、ローカルで同コマンドが通るか確認 → 通らなければ §2 で入れ直し |
 | `OUTPATH is not a valid directory` | 出力先ディレクトリが未作成 | `mkdir` してから実行 |
 | `unknown flag: --clobber`（Release 作成時） | `gh release create` は `--clobber` 非対応 | 既存 Release を `gh release delete` してから作成（現行ワークフローは対応済み） |
 | Actions で run が 0 秒失敗・手動実行ボタンが消える | ワークフロー YAML が無効（`run:` 内に生の複数行文字列等） | YAML を修正。複数行 notes は `--notes-file` で渡す（現行は対応済み） |
