@@ -119,10 +119,10 @@ jobs:
           # 版チェックは base(主APK)だけ取得して読む。split_apk/locale を付けないので
           # config split(言語/ABI/密度)は落とさず ~40MB→~29MB に軽量化できる。
           # base には AndroidManifest があるので versionName/Code を aapt2 で読める。
-          rm -rf probe && mkdir -p probe
-          apkeep -a "${PACKAGE}" -d google-play \
+          # Play 側の一時的な失敗で 0 件になることがあるので、一定時間おいて取り直す
+          bash scripts/apkeep-retry.sh probe -a "${PACKAGE}" -d google-play \
             -e "${{ secrets.GOOGLE_EMAIL }}" -t "${{ secrets.GOOGLE_AAS_TOKEN }}" \
-            --accept-tos probe/
+            --accept-tos
           find probe -mindepth 2 -name '*.apk' -exec mv -t probe/ {} + 2>/dev/null || true
           echo "--- probe downloaded (base のみのはず) ---"; ls -la probe/
           AAPT=$(ls $ANDROID_SDK_ROOT/build-tools/*/aapt2 | head -1)
@@ -170,14 +170,13 @@ jobs:
       - name: Download splits (Google Play, 日本語含む)
         if: steps.check.outputs.new == 'true' || steps.check.outputs.new_official == 'true' || inputs.force
         run: |
-          rm -rf download && mkdir -p download
           # ビルド/公式ミラーに必要な全スプリット(base + config 群)を取得する。
           # 公式ミラーはパッチ適合可否に依存しないため、dry-run の前に取得する。
           # locale=ja_JP で日本語スプリット(config.ja)を含める。split_apk=1 で分割取得。
-          apkeep -a "${PACKAGE}" -d google-play \
+          # Play 側の一時的な失敗で 0 件になることがあるので、一定時間おいて取り直す
+          bash scripts/apkeep-retry.sh download -a "${PACKAGE}" -d google-play \
             -e "${{ secrets.GOOGLE_EMAIL }}" -t "${{ secrets.GOOGLE_AAS_TOKEN }}" \
-            --accept-tos -o "split_apk=1,locale=ja_JP" \
-            download/
+            --accept-tos -o "split_apk=1,locale=ja_JP"
           # 入れ子で落ちることがあるので全 .apk を download/ 直下へ集約
           find download -mindepth 2 -name '*.apk' -exec mv -t download/ {} + 2>/dev/null || true
           echo "--- downloaded ---"

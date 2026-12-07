@@ -151,10 +151,10 @@ jobs:
         if: env.SKIP != 'true'
         id: check
         run: |
-          rm -rf probe && mkdir -p probe
-          apkeep -a "${PACKAGE}" -d google-play \
+          # Play 側の一時的な失敗で 0 件になることがあるので、一定時間おいて取り直す
+          bash scripts/apkeep-retry.sh probe -a "${PACKAGE}" -d google-play \
             -e "${{ secrets.GOOGLE_EMAIL }}" -t "${{ secrets.GOOGLE_AAS_TOKEN }}" \
-            --accept-tos probe/
+            --accept-tos
           find probe -mindepth 2 -name '*.apk' -exec mv -t probe/ {} + 2>/dev/null || true
           echo "--- probe downloaded ---"; ls -la probe/
           AAPT=$(ls $ANDROID_SDK_ROOT/build-tools/*/aapt2 | head -1)
@@ -205,11 +205,10 @@ jobs:
       - name: Download splits (Google Play, 日本語含む)
         if: env.SKIP != 'true'
         run: |
-          rm -rf download && mkdir -p download
-          apkeep -a "${PACKAGE}" -d google-play \
+          # Play 側の一時的な失敗で 0 件になることがあるので、一定時間おいて取り直す
+          bash scripts/apkeep-retry.sh download -a "${PACKAGE}" -d google-play \
             -e "${{ secrets.GOOGLE_EMAIL }}" -t "${{ secrets.GOOGLE_AAS_TOKEN }}" \
-            --accept-tos -o "split_apk=1,locale=ja_JP" \
-            download/
+            --accept-tos -o "split_apk=1,locale=ja_JP"
           find download -mindepth 2 -name '*.apk' -exec mv -t download/ {} + 2>/dev/null || true
           echo "--- downloaded ---"
           ls -la download/
