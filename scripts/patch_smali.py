@@ -2179,10 +2179,15 @@ def patch_message_poll(base_dir, check_only):
 
     for _k, _indent, lo, hi, _is_range, locals_count in hits:
         lo_abs = _abs_reg(lo, locals_count)
+        hi_abs = _abs_reg(hi, locals_count)
         if lo_abs > MOVE_RESULT_WIDE_MAX_REG:
             return False, False, (
                 f"delay register {lo}(v{lo_abs}) exceeds move-result-wide limit "
                 f"v{MOVE_RESULT_WIDE_MAX_REG}"
+            )
+        if hi_abs != lo_abs + 1:
+            return False, False, (
+                f"non-contiguous delay register pair {lo}(v{lo_abs}), {hi}(v{hi_abs})"
             )
 
     if check_only:

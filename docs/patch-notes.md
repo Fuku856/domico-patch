@@ -491,7 +491,8 @@ val intent = Intent()
 - **下書き自動保存（`message-draft`）**:
   - `initViews()` の単一 `EditText.addTextChangedListener` 直後に `PatchMessageUx.installDraft(p0)` を `/range` 形式で挿入（`getUserCtrl()` の存在と `p0` 非破壊を検証）。
   - 公式 `TextWatcher` 登録後に復元することで送信ボタンの有効状態も自動連動する。
-  - キーは `msg_draft_<userId>`（取得失敗時は `msg_draft_default`）。入力時は 300ms デバウンス＋`onViewDetachedFromWindow` フラッシュ（最大 10,000 文字）、空文字化（送信時の `Editable.clear()` 含む）は即座に削除する。
+  - キーは `msg_draft_<userId>`（`getDormitoryCode()` が非空なら `msg_draft_<userId>_<dormCode>`、`id <= 0` や取得失敗時は `msg_draft_default`）。入力時は 300ms デバウンス＋`onViewDetachedFromWindow` フラッシュ（最大 10,000 文字、UTF-16 サロゲートペアを分断しない）、空白・改行のみは空扱いとして即座に削除する（機能 OFF 中に送信等で空になった場合も既存下書きを削除）。
+  - デバウンス（300ms）中にホームボタン等でバックグラウンドへ遷移した場合は `onViewDetachedFromWindow` が呼ばれないため、直近 300ms 以内の入力は保存されない前提。
 - **ポーリング間隔調整（`message-poll`）**:
   - `MessageDetailFragment` 全メソッドから `fetchDataMessage` フィールド由来の `Handler.postDelayed(Runnable, J)` を抽出（ちょうど 2 件: `fetchData()` / `init(View)`）。200ms の UI スクロール待機等は対象外。
   - `PatchMessageUx.pollDelayMs(long)` が `0` 時は公式値そのまま、`15/30/60` 秒時は最小 15 秒を保証しつつ `Math.min(origMs, target)` を返す（`v16+` レジスタは自動で `/range` 化）。

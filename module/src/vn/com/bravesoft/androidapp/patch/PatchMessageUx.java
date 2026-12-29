@@ -76,7 +76,7 @@ public final class PatchMessageUx {
             CharSequence cur = editText.getText();
             if (cur == null || cur.length() == 0) {
                 String saved = loadDraft(appCtx, draftKey);
-                if (saved != null && !saved.isEmpty()) {
+                if (saved != null && !saved.trim().isEmpty()) {
                     // 公式の TextWatcher は本呼び出しより先に登録済みのため送信ボタンも連動して有効化される。
                     editText.setText(saved);
                     editText.setSelection(saved.length());
@@ -101,8 +101,23 @@ public final class PatchMessageUx {
                 if (user != null) {
                     Method getId = user.getClass().getMethod("getId");
                     Object id = getId.invoke(user);
-                    if (id != null) {
-                        return "msg_draft_" + id;
+                    if (id instanceof Number && ((Number) id).intValue() > 0) {
+                        int userId = ((Number) id).intValue();
+                        String dormCode = null;
+                        try {
+                            Method getDorm = user.getClass().getMethod("getDormitoryCode");
+                            Object dc = getDorm.invoke(user);
+                            if (dc instanceof String) {
+                                String trimmed = ((String) dc).trim();
+                                if (!trimmed.isEmpty()) {
+                                    dormCode = trimmed;
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        return dormCode != null
+                                ? "msg_draft_" + userId + "_" + dormCode
+                                : "msg_draft_" + userId;
                     }
                 }
             }
@@ -116,16 +131,24 @@ public final class PatchMessageUx {
         return sp.getString(key, "");
     }
 
+    static String truncateSafe(String text) {
+        if (text.length() <= MAX_DRAFT_LEN) {
+            return text;
+        }
+        int end = MAX_DRAFT_LEN;
+        if (end > 0 && Character.isHighSurrogate(text.charAt(end - 1))) {
+            end--;
+        }
+        return text.substring(0, end);
+    }
+
     static void saveDraft(Context appCtx, String key, String text) {
         try {
             SharedPreferences.Editor ed = appCtx.getSharedPreferences(PatchPrefs.FILE, 0).edit();
-            if (text == null || text.isEmpty()) {
+            if (text == null || text.trim().isEmpty()) {
                 ed.remove(key);
             } else {
-                if (text.length() > MAX_DRAFT_LEN) {
-                    text = text.substring(0, MAX_DRAFT_LEN);
-                }
-                ed.putString(key, text);
+                ed.putString(key, truncateSafe(text));
             }
             ed.apply();
         } catch (Throwable ignored) {
@@ -151,21 +174,19 @@ public final class PatchMessageUx {
 
         @Override
         public void afterTextChanged(Editable s) {
-            if (!PatchPrefs.messageDraftEnabled) {
-                cancelPending();
-                return;
-            }
-            if (s == null || s.length() == 0) {
+            String text = (s == null) ? "" : s.toString();
+            // 機能 OFF 中に送信等で入力欄が空になった場合でも、以前保存済みの下書きは確実に消す。
+            if (text.trim().isEmpty()) {
                 cancelPending();
                 saveDraft(appCtx, draftKey, "");
                 return;
             }
-            String text = s.toString();
-            if (text.length() > MAX_DRAFT_LEN) {
-                text = text.substring(0, MAX_DRAFT_LEN);
+            if (!PatchPrefs.messageDraftEnabled) {
+                cancelPending();
+                return;
             }
+            final String snapshot = truncateSafe(text);
             cancelPending();
-            final String snapshot = text;
             pendingText = snapshot;
             pendingSave = new Runnable() {
                 @Override

@@ -191,6 +191,29 @@ class PatchMessageUxTests(unittest.TestCase):
         self.assertIn("v255", first_err[2])
         self.assertEqual(out_err, too_high)
 
+        # 非 range の invoke-virtual で v16+ レジスタを使う場合は invoke-static/range へ自動昇格する
+        promote = SAMPLE_MESSAGE.replace(
+            ".method private final fetchData()V\n    .registers 5",
+            ".method private final fetchData()V\n    .registers 19",
+        ).replace(
+            "const-wide/32 v2, 0x2bf20\n\n    invoke-virtual {v0, v1, v2, v3}",
+            "const-wide/32 v16, 0x2bf20\n\n    invoke-virtual {v0, v1, v16, v17}",
+        )
+        first_p, _second_p, out_p = self._run(patch_smali.patch_message_poll, promote)
+        self.assertEqual(first_p[:2], (True, True), msg=first_p[2])
+        self.assertIn("invoke-static/range {v16 .. v17},", out_p)
+        self.assertIn("move-result-wide v16", out_p)
+
+        # 非連続 wide ペアは拒否してファイルを変更しない
+        non_contig = SAMPLE_MESSAGE.replace(
+            "invoke-virtual {v0, v1, v2, v3}",
+            "invoke-virtual {v0, v1, v2, v4}",
+        )
+        first_nc, _second_nc, out_nc = self._run(patch_smali.patch_message_poll, non_contig)
+        self.assertFalse(first_nc[0])
+        self.assertIn("non-contiguous", first_nc[2])
+        self.assertEqual(out_nc, non_contig)
+
 
 if __name__ == "__main__":
     unittest.main()
