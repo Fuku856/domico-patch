@@ -55,6 +55,9 @@ Domico 非公式パッチ群の smali 適用スクリプト。
      読み込み完了後に PatchPdfShare.install を呼ぶ。
   24. 既定の起動タブ・Intent タブ指定(MainTabHostFragment.init):
      mSelectedTab 読み出し直前で PatchStartTab.apply を呼ぶ。
+  25. メッセージ下書き自動保存・ポーリング間隔調整(MessageDetailFragment):
+     initViews 内の addTextChangedListener 直後で PatchMessageUx.installDraft を呼び、
+     fetchDataMessage の postDelayed 遅延値を PatchMessageUx.pollDelayMs で調整する。
 
 番号は本ファイル内の節番号("# ---- patch N")で、README / docs/patch-notes.md の
 見出し番号とは独立している(各文書は機能の並びで番号を振る)。
@@ -115,6 +118,9 @@ REL_PDF_DOWNLOAD = os.path.join(
 REL_EMERGENCY_PDF = os.path.join(
     "vn", "com", "bravesoft", "androidapp", "ui", "EmergencyPDFFragment.smali"
 )
+REL_MESSAGE_DETAIL = os.path.join(
+    "vn", "com", "bravesoft", "androidapp", "ui", "MessageDetailFragment.smali"
+)
 
 # マーカー(冪等判定)
 M_TOAST = "# domico-patch: gated login-toast click-through"
@@ -146,6 +152,8 @@ M_PDF_SHARE_NOTICE = "# domico-patch: pdf share toolbar button (notice PDF, gate
 M_PDF_SHARE_EMERGENCY = "# domico-patch: pdf share toolbar button (emergency PDF, gated)"
 M_PDF_SHARE_EMERGENCY_CACHED = "# domico-patch: pdf share toolbar button (emergency PDF cached, gated)"
 M_START_TAB = "# domico-patch: apply default start tab or shortcut tab"
+M_MESSAGE_DRAFT = "# domico-patch: message draft auto-save (gated)"
+M_MESSAGE_POLL = "# domico-patch: message polling interval (gated)"
 
 
 def log(m):
@@ -1227,8 +1235,8 @@ def _abs_reg(reg, locals_count):
     return num if reg[0] == "v" else locals_count + num
 
 
-def _runnable_source_is_field(lines, method_start, anchor, reg):
-    """anchor より前で reg へ最後に書き込む命令が SplashFragment.runnable の iget-object か。
+def _runnable_source_is_field(lines, method_start, anchor, reg, field_sig=None):
+    """anchor より前で reg へ最後に書き込む命令が field_sig の iget-object か。
 
     直線的に後ろ向きへ走査する。ラベルに当たったら別経路から合流しうるので、
     安全側に倒して対象外とする。wide 書き込み (vN-1 と vN の対) による上書きも見る。
@@ -1236,6 +1244,8 @@ def _runnable_source_is_field(lines, method_start, anchor, reg):
     (例: 最後のローカル vK への wide 書き込みは p0 も壊す)。
     レジスタ数が読めないメソッドは判定できないので対象外とする。
     """
+    if field_sig is None:
+        field_sig = SPLASH_RUNNABLE_FIELD
     locals_count = _method_locals(lines, method_start)
     if locals_count is None:
         return False
@@ -1251,7 +1261,7 @@ def _runnable_source_is_field(lines, method_start, anchor, reg):
             continue
         written = _abs_reg(dest, locals_count)
         if written == target:
-            return opcode == "iget-object" and SPLASH_RUNNABLE_FIELD in lines[k]
+            return opcode == "iget-object" and field_sig in lines[k]
         if written + 1 == target and _writes_wide(opcode):
             return False
     return False
@@ -2081,6 +2091,127 @@ def patch_start_tab(base_dir, check_only):
     return True, True, "injected PatchStartTab.apply in MainTabHostFragment.init"
 
 
+# ---- patch 25: message draft auto-save & polling interval ------------------
+
+PKG_MESSAGE_UX = PATCH_PKG + "PatchMessageUx;"
+GET_USER_CTRL_SIG = ".method public final getUserCtrl()Lvn/com/bravesoft/androidapp/helper/UserCtrl;"
+ADD_TEXT_WATCHER_RE = re.compile(
+    r"^(\s*)invoke-virtual\s*\{[vp]\d+,\s*[vp]\d+\},\s*"
+    r"Landroid/widget/EditText;->addTextChangedListener\(Landroid/text/TextWatcher;\)V\s*$"
+)
+MESSAGE_FETCH_RUNNABLE_FIELD = (
+    "Lvn/com/bravesoft/androidapp/ui/MessageDetailFragment;->fetchDataMessage:Ljava/lang/Runnable;"
+)
+MESSAGE_POLL_EXPECTED = 2
+
+
+def patch_message_draft(base_dir, check_only):
+    _root, path = find_smali_dir(base_dir, REL_MESSAGE_DETAIL)
+    if not path:
+        return False, False, "MessageDetailFragment.smali not found"
+    lines = read_lines(path)
+    if M_MESSAGE_DRAFT in "".join(lines):
+        return True, False, "already patched - skipped"
+    if method_bounds(lines, GET_USER_CTRL_SIG)[0] is None:
+        return False, False, "method getUserCtrl() not found in MessageDetailFragment"
+    start, end = method_bounds(lines, ".method private final initViews()V")
+    if start is None or end is None:
+        return False, False, "MessageDetailFragment.initViews() not found"
+    hits = [
+        (k, m.group(1))
+        for k in range(start + 1, end)
+        if (m := ADD_TEXT_WATCHER_RE.match(lines[k]))
+    ]
+    if len(hits) != 1:
+        return False, False, (
+            f"expected 1 EditText.addTextChangedListener in initViews, found {len(hits)}"
+        )
+    anchor, indent = hits[0]
+    clobbered = _first_param_clobber(lines, start, anchor, {"p0"})
+    if clobbered is not None:
+        return False, False, (
+            f"parameter {clobbered} before addTextChangedListener in MessageDetailFragment.initViews"
+        )
+    if check_only:
+        return True, False, "would inject PatchMessageUx.installDraft in initViews [dry-run]"
+    lines[anchor + 1 : anchor + 1] = [
+        f"{indent}{M_MESSAGE_DRAFT}\n",
+        f"{indent}invoke-static/range {{p0 .. p0}}, {PKG_MESSAGE_UX}->"
+        f"installDraft(Landroidx/fragment/app/Fragment;)V\n",
+    ]
+    write_lines(path, lines)
+    return True, True, "injected PatchMessageUx.installDraft in initViews"
+
+
+def patch_message_poll(base_dir, check_only):
+    _root, path = find_smali_dir(base_dir, REL_MESSAGE_DETAIL)
+    if not path:
+        return False, False, "MessageDetailFragment.smali not found"
+    lines = read_lines(path)
+    if M_MESSAGE_POLL in "".join(lines):
+        return True, False, "already patched - skipped"
+
+    hits = []
+    cur_start = None
+    for k, ln in enumerate(lines):
+        if ln.startswith(".method"):
+            cur_start = k
+        elif ln.startswith(".end method"):
+            cur_start = None
+        elif cur_start is not None:
+            parsed = _parse_postdelayed(ln)
+            if not parsed:
+                continue
+            indent, runnable_reg, lo, hi, is_range = parsed
+            if _runnable_source_is_field(
+                lines, cur_start, k, runnable_reg, MESSAGE_FETCH_RUNNABLE_FIELD
+            ):
+                locals_count = _method_locals(lines, cur_start)
+                if locals_count is None:
+                    continue
+                hits.append((k, indent, lo, hi, is_range, locals_count))
+
+    if len(hits) != MESSAGE_POLL_EXPECTED:
+        return False, False, (
+            f"expected {MESSAGE_POLL_EXPECTED} fetchDataMessage postDelayed call(s), "
+            f"found {len(hits)}"
+        )
+
+    for _k, _indent, lo, hi, _is_range, locals_count in hits:
+        lo_abs = _abs_reg(lo, locals_count)
+        hi_abs = _abs_reg(hi, locals_count)
+        if lo_abs > MOVE_RESULT_WIDE_MAX_REG:
+            return False, False, (
+                f"delay register {lo}(v{lo_abs}) exceeds move-result-wide limit "
+                f"v{MOVE_RESULT_WIDE_MAX_REG}"
+            )
+        if hi_abs != lo_abs + 1:
+            return False, False, (
+                f"non-contiguous delay register pair {lo}(v{lo_abs}), {hi}(v{hi_abs})"
+            )
+
+    if check_only:
+        return True, False, (
+            f"would adjust {len(hits)} message polling postDelayed call(s) [dry-run]"
+        )
+
+    for idx in range(len(hits) - 1, -1, -1):
+        k, indent, lo, hi, is_range, locals_count = hits[idx]
+        lo_abs = _abs_reg(lo, locals_count)
+        hi_abs = _abs_reg(hi, locals_count)
+        use_range = is_range or lo_abs > INVOKE_STATIC_MAX_REG or hi_abs > INVOKE_STATIC_MAX_REG
+        op = "invoke-static/range" if use_range else "invoke-static"
+        args = f"{{{lo} .. {hi}}}" if use_range else f"{{{lo}, {hi}}}"
+        marker = M_MESSAGE_POLL if idx == 0 else f"{M_MESSAGE_POLL} ({idx})"
+        lines[k:k] = [
+            f"{indent}{marker}\n",
+            f"{indent}{op} {args}, {PKG_MESSAGE_UX}->pollDelayMs(J)J\n",
+            f"{indent}move-result-wide {lo}\n",
+        ]
+    write_lines(path, lines)
+    return True, True, f"adjusted {len(hits)} message polling postDelayed call(s)"
+
+
 # ---- driver ----------------------------------------------------------------
 
 # (名前, 関数, 対象クラスの相対 smali パス)。
@@ -2116,6 +2247,8 @@ PATCHES = [
     ("pdf-share-notice", patch_pdf_share_notice, REL_PDF_DOWNLOAD),
     ("pdf-share-emergency", patch_pdf_share_emergency, REL_EMERGENCY_PDF),
     ("start-tab", patch_start_tab, REL_TABHOST),
+    ("message-draft", patch_message_draft, REL_MESSAGE_DETAIL),
+    ("message-poll", patch_message_poll, REL_MESSAGE_DETAIL),
 ]
 
 
