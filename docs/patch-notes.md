@@ -437,24 +437,27 @@ val intent = Intent()
 - 対象: `ui/NoticeDetailFragment.smali`（`displayContentNormal`）、
   新規 `module/src/.../patch/PatchNoticeText.java`。設定は `PatchPrefs.noticeCopyEnabled`（キー `notice_copy`、既定 true）。
 - **注入箇所**: `CustomTextViewLink.setAutoLinkOnClickListener` 直後に
-  `PatchNoticeText.enhance(Fragment, Object)` を `invoke-static/range {p0 .. p1}` で挿入（`p0`/`p1` が上書きされていないことを事前検証）。
+  `PatchNoticeText.enhance(Fragment)` を `invoke-static/range {p0 .. p0}` で挿入（`p0` の直接上書き・wide スピルが無いことを事前検証）。
 - **設計上の要点**:
   - 公式レイアウトの見出し ID は誤字のまま `tvTitile` であるため、`getIdentifier("tvTitile", "id", pkg)` で解決する。
-  - `Linkify.addLinks()` は既存スパンを消してしまうため、既存の `TouchableSpan`（URL）を残したまま `Patterns.EMAIL_ADDRESS` と電話番号正規表現に一致する非重複範囲へ `URLSpan`（`mailto:` / `tel:`）を直接追加する。
-  - `setTextIsSelectable(true)` は `MovementMethod` を `ArrowKeyMovementMethod` で上書きするため、その後で `SelectableLinkMovementMethod extends ArrowKeyMovementMethod` を設定し、未選択・短タップ・移動量 `touchSlop` 未満のときだけ `ClickableSpan.onClick` を発火させる。
+  - `Linkify.addLinks()` は既存スパンを消してしまうため、既存の `TouchableSpan`（URL）を残したまま `Patterns.EMAIL_ADDRESS` と電話番号正規表現（改行をまたがない区切り文字・全角ハイフン類対応、国内番号は `0[1-9]` 始まり 10〜11 桁、国際 `+` 付きは 9〜15 桁）に一致する非重複範囲へ `URLSpan`（`mailto:` / `tel:`）を直接追加する。
+  - 公式 `AppTheme.Base` の `colorAccent` が黄色（`#FFBD00`）で標準 `URLSpan` が白背景上で読みにくくなるため、`tvContent.setLinkTextColor(0xFF1976D2)` を明示する。
+  - `setTextIsSelectable(true)` は `MovementMethod` を `ArrowKeyMovementMethod` で上書きするため、その後で `SelectableLinkMovementMethod extends ArrowKeyMovementMethod` を設定する。`ACTION_UP` では先に `hadSelection` を保存して `super.onTouchEvent` で `DragState` を解放し、未選択・短タップ・移動量 `touchSlop` 未満のときだけ `ClickableSpan.onClick` を発火させる。
+  - `findClickableSpan` は `getPrimaryHorizontal(off)` で文字境界を補正し、実際の文字インデックスを含むスパンのみヒットさせる。
   - ツールバー右端の未使用 `tvRight` に「コピー」を配置し、見出し＋本文を `ClipboardManager` へコピーする。
 - **既知の制限**: 公式 `CustomTextViewLink.setHighlightColor(int)` は常に `0`（透明）を渡す仕様のため、本文の選択範囲ハイライトは透明になる（ハンドル・コピー操作は正常に動作）。
 
 ## 17. PDF の共有・外部アプリで開く・ダウンロード保存（既定 ON）
-- 対象: `ui/PDFViewFragment$init$2.smali`（`onDownloadComplete`）・`ui/EmergencyPDFFragment.smali`（`displayPDFWithPath`）、
+- 対象: `ui/PDFViewFragment$init$2.smali`（`onDownloadComplete`）・`ui/EmergencyPDFFragment.smali`（`displayPDFWithPath` および `init` キャッシュ経路）、
   新規 `module/src/.../patch/PatchPdfShare.java`、コンパイル用スタブ `module/stubs/androidx/core/content/FileProvider.java`。
   設定は `PatchPrefs.pdfShareEnabled`（キー `pdf_share`、既定 true）。
 - **注入箇所**:
-  - `PDFViewFragment$init$2.onDownloadComplete`: `PDFViewFragment.hideLoading()` 直後に `PatchPdfShare.install(frag_reg)` を挿入（4-bit 範囲を検証）。
-  - `EmergencyPDFFragment.displayPDFWithPath`: `PDFView$Configurator.load()` の存在を確認し、単一の `return-void` 直前に `PatchPdfShare.install(p0)` を `/range` 形式で挿入。
-- **FileProvider の制約回避**: 公式 `res/xml/file_paths.xml` は `<external-path name="kyoritsu_photo" path="." />` のみを許可しており、`getFilesDir()` 配下の PDF をそのまま `FileProvider.getUriForFile` に渡せない。そのため、共有・外部起動時はバックグラウンドスレッドで `getExternalCacheDir()/shared_pdf/<sanitized>.pdf` へコピーし、1 時間超の古い一時ファイルを掃除したうえで `ctx.getPackageName() + ".provider"` の authority から URI を発行する（`--package` デバッグビルドにも対応）。
-- **ダウンロード保存**: API 29+ は `MediaStore.Downloads.EXTERNAL_CONTENT_URI`（`IS_PENDING=1` → 書き込み → `IS_PENDING=0`、例外時は `delete`）、API 28 以下は `getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)` へ保存する。
-- **既知の制限**: `EmergencyPDFFragment.init` が既存キャッシュを直接表示する経路では `displayPDFWithPath()` が呼ばれないため、2 回目以降のキャッシュ表示時は「共有」が出ない。
+  - `PDFViewFragment$init$2.onDownloadComplete`: `PDFViewFragment.hideLoading()` 直後に `PatchPdfShare.install(frag_reg)` を `/range` 形式で挿入。
+  - `EmergencyPDFFragment.displayPDFWithPath`: `PDFView$Configurator.load()` の存在を確認し、単一の `return-void` 直前に `PatchPdfShare.install(p0)` を `/range` 形式で挿入（`p0` 非破壊を検証）。
+  - `EmergencyPDFFragment.init`: キャッシュ表示用の単一 `PDFView$Configurator.load()` 直後に `PatchPdfShare.install(p0)` を `/range` 形式で挿入（`p0` 非破壊を検証）。
+- **FileProvider の制約回避**: 公式 `res/xml/file_paths.xml` は `<external-path name="kyoritsu_photo" path="." />` のみを許可しており、`getFilesDir()` 配下の PDF をそのまま `FileProvider.getUriForFile` に渡せない。そのため、共有・外部起動時はバックグラウンドスレッドで `getExternalCacheDir()/shared_pdf/<timestamp>_<seq>/<sanitized>.pdf` へ分離コピーして閲覧中ファイルとの上書き競合を防ぎ、1 時間超の古いファイル・サブディレクトリを掃除したうえで `ctx.getPackageName() + ".provider"` の authority から URI を発行する（`--package` デバッグビルドにも対応）。`Intent.createChooser` にも `FLAG_GRANT_READ_URI_PERMISSION` を付与する。
+- **ファイル名サニタイズ**: 最大長で切り詰めた後に先頭・末尾のドットと空白を除去し、空なら `domico_document.pdf` にフォールバックする。
+- **ダウンロード保存**: API 29+ は `MediaStore.Downloads.EXTERNAL_CONTENT_URI`（`IS_PENDING=1` → 書き込み → `IS_PENDING=0`、例外時は `delete`）、API 28 以下は `getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)` へ連番で重複回避して保存し、トーストで保存先を案内する。
 
 ## ビルド方式: dex 差し替え（apktool 全体リビルドは使わない）
 apktool で `resources.arsc` / `AndroidManifest.xml` を再エンコードすると、一部端末（Xiaomi/HyperOS 等）が `INSTALL_FAILED_USER_RESTRICTED: Invalid apk` で弾く。そこで **外科的 dex 差し替え** に変更した。

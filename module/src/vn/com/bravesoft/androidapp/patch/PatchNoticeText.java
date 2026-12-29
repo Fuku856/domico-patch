@@ -35,10 +35,11 @@ import java.util.regex.Pattern;
 public final class PatchNoticeText {
 
     private static final int COLOR_ACTION_BLUE = 0xFF1976D2;
+    private static final String PHONE_SEP = "[- \\t\\u00A0\\u2010-\\u2015\\u2212\\uFF0D]";
     private static final Pattern PHONE_PATTERN = Pattern.compile(
             "(?<![0-9A-Za-z+\\-])"
-                    + "(?:\\+\\d{1,3}[-\\s]?\\d{1,4}[-\\s]?\\d{1,4}[-\\s]?\\d{3,4}"
-                    + "|0\\d{1,4}[-\\s]?\\d{1,4}[-\\s]?\\d{3,4})"
+                    + "(?:\\+\\d{1,3}" + PHONE_SEP + "?\\d{1,4}" + PHONE_SEP + "?\\d{1,4}" + PHONE_SEP + "?\\d{3,4}"
+                    + "|0[1-9]\\d{0,3}" + PHONE_SEP + "?\\d{1,4}" + PHONE_SEP + "?\\d{3,4})"
                     + "(?![0-9A-Za-z\\-])");
 
     private PatchNoticeText() {}
@@ -47,7 +48,7 @@ public final class PatchNoticeText {
      * {@code NoticeDetailFragment.displayContentNormal} から呼ばれる入口。
      * {@code CustomTextViewLink.setAutoLinkOnClickListener} の直後に実行する。
      */
-    public static void enhance(Fragment fragment, Object noticeDto) {
+    public static void enhance(Fragment fragment) {
         if (!PatchPrefs.noticeCopyEnabled || fragment == null) {
             return;
         }
@@ -108,6 +109,8 @@ public final class PatchNoticeText {
             addNonOverlappingLinks(sp, PHONE_PATTERN, false);
             tvContent.setText(sp, TextView.BufferType.SPANNABLE);
         }
+        // 公式 AppTheme の colorAccent（黄色 #FFBD00）が既定のリンク色になり白背景で読めないため明示する。
+        tvContent.setLinkTextColor(COLOR_ACTION_BLUE);
         // setTextIsSelectable(true) が ArrowKeyMovementMethod で上書きするため、
         // その後で選択コピーとリンクタップを両立する MovementMethod を差し込む。
         tvContent.setTextIsSelectable(true);
@@ -158,17 +161,25 @@ public final class PatchNoticeText {
         }
         StringBuilder sb = new StringBuilder();
         int digits = 0;
+        boolean international = false;
         for (int i = 0; i < raw.length(); i++) {
             char c = raw.charAt(i);
             if (c == '+' && sb.length() == 0) {
                 sb.append(c);
+                international = true;
             } else if (c >= '0' && c <= '9') {
                 sb.append(c);
                 digits++;
             }
         }
-        if (digits < 9 || digits > 15) {
-            return null;
+        if (international) {
+            if (digits < 9 || digits > 15) {
+                return null;
+            }
+        } else {
+            if (digits < 10 || digits > 11) {
+                return null;
+            }
         }
         return sb.toString();
     }
@@ -230,9 +241,25 @@ public final class PatchNoticeText {
         if (x < layout.getLineLeft(line) || x > layout.getLineRight(line)) {
             return null;
         }
+        int lineStart = layout.getLineStart(line);
+        int lineEnd = layout.getLineEnd(line);
         int off = layout.getOffsetForHorizontal(line, x);
-        ClickableSpan[] spans = buffer.getSpans(off, off, ClickableSpan.class);
-        return (spans != null && spans.length > 0) ? spans[0] : null;
+        int charOff = (off > lineStart && x < layout.getPrimaryHorizontal(off)) ? off - 1 : off;
+        if (charOff < lineStart || charOff >= lineEnd || charOff >= buffer.length()) {
+            return null;
+        }
+        ClickableSpan[] spans = buffer.getSpans(charOff, charOff + 1, ClickableSpan.class);
+        if (spans == null) {
+            return null;
+        }
+        for (ClickableSpan span : spans) {
+            int s = buffer.getSpanStart(span);
+            int e = buffer.getSpanEnd(span);
+            if (s <= charOff && charOff < e) {
+                return span;
+            }
+        }
+        return null;
     }
 
     /**
@@ -269,11 +296,13 @@ public final class PatchNoticeText {
                 boolean wasDragged = dragged;
                 pressedSpan = null;
                 dragged = false;
+                boolean hadSelection = widget.hasSelection();
+                boolean handled = super.onTouchEvent(widget, buffer, event);
                 long pressDuration = event.getEventTime() - event.getDownTime();
                 long longPressTimeout = ViewConfiguration.getLongPressTimeout();
                 if (candidate != null
                         && !wasDragged
-                        && !widget.hasSelection()
+                        && !hadSelection
                         && pressDuration < longPressTimeout
                         && findClickableSpan(widget, buffer, event) == candidate) {
                     try {
@@ -287,6 +316,7 @@ public final class PatchNoticeText {
                     }
                     return true;
                 }
+                return handled;
             } else if (action == MotionEvent.ACTION_CANCEL) {
                 pressedSpan = null;
                 dragged = false;

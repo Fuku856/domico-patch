@@ -29,6 +29,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * PDF 閲覧画面（お知らせ PDF / 緊急 PDF）のツールバーに「共有」を追加する。
@@ -51,6 +52,7 @@ public final class PatchPdfShare {
     private static final String SHARED_DIR_NAME = "shared_pdf";
     private static final String MIME_PDF = "application/pdf";
     static final Handler MAIN = new Handler(Looper.getMainLooper());
+    static final AtomicInteger CACHE_SEQ = new AtomicInteger();
 
     private PatchPdfShare() {}
 
@@ -143,16 +145,36 @@ public final class PatchPdfShare {
             raw = raw.substring(0, raw.length() - 4);
         }
         String sanitized = raw.replaceAll("[\\\\/:*?\"<>|\\r\\n\\t]", "_").trim();
-        while (sanitized.endsWith(".")) {
-            sanitized = sanitized.substring(0, sanitized.length() - 1).trim();
+        if (sanitized.length() > MAX_BASENAME_LEN) {
+            sanitized = sanitized.substring(0, MAX_BASENAME_LEN);
         }
+        sanitized = stripEdges(sanitized);
         if (sanitized.isEmpty()) {
             sanitized = "domico_document";
         }
-        if (sanitized.length() > MAX_BASENAME_LEN) {
-            sanitized = sanitized.substring(0, MAX_BASENAME_LEN).trim();
-        }
         return sanitized + ".pdf";
+    }
+
+    static String stripEdges(String s) {
+        int start = 0;
+        int end = s.length();
+        while (start < end) {
+            char c = s.charAt(start);
+            if (c == '.' || Character.isWhitespace(c)) {
+                start++;
+            } else {
+                break;
+            }
+        }
+        while (end > start) {
+            char c = s.charAt(end - 1);
+            if (c == '.' || Character.isWhitespace(c)) {
+                end--;
+            } else {
+                break;
+            }
+        }
+        return s.substring(start, end);
     }
 
     static void showMenu(final Fragment fragment, final File pdfFile, final String displayName) {
@@ -226,7 +248,9 @@ public final class PatchPdfShare {
                             send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                             send.setClipData(ClipData.newRawUri(displayName, uri));
                             try {
-                                uiCtx.startActivity(Intent.createChooser(send, "PDF を共有"));
+                                Intent chooser = Intent.createChooser(send, "PDF を共有");
+                                chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                uiCtx.startActivity(chooser);
                             } catch (Throwable e) {
                                 Toast.makeText(uiCtx, "共有に失敗しました", Toast.LENGTH_SHORT).show();
                             }
@@ -256,11 +280,17 @@ public final class PatchPdfShare {
         if (cacheRoot == null) {
             throw new IOException("external cache unavailable");
         }
-        File dir = new File(cacheRoot, SHARED_DIR_NAME);
-        if (!dir.exists() && !dir.mkdirs()) {
+        File root = new File(cacheRoot, SHARED_DIR_NAME);
+        if (!root.exists() && !root.mkdirs()) {
             throw new IOException("failed to create shared_pdf dir");
         }
-        pruneOldFiles(dir);
+        pruneOldFiles(root);
+        // 外部 PDF アプリが閲覧中のファイルを truncate しないよう、呼び出しごとにサブディレクトリを分離する。
+        String sub = System.currentTimeMillis() + "_" + CACHE_SEQ.incrementAndGet();
+        File dir = new File(root, sub);
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new IOException("failed to create shared_pdf session dir");
+        }
         File dst = new File(dir, displayName);
         copyFile(src, dst);
         return dst;
@@ -273,11 +303,26 @@ public final class PatchPdfShare {
         }
         long cutoff = System.currentTimeMillis() - CACHE_TTL_MS;
         for (File f : files) {
-            if (f.isFile() && f.lastModified() < cutoff) {
-                //noinspection ResultOfMethodCallIgnored
-                f.delete();
+            if (f.lastModified() < cutoff) {
+                deleteRecursively(f);
             }
         }
+    }
+
+    static void deleteRecursively(File target) {
+        if (target == null) {
+            return;
+        }
+        if (target.isDirectory()) {
+            File[] children = target.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deleteRecursively(child);
+                }
+            }
+        }
+        //noinspection ResultOfMethodCallIgnored
+        target.delete();
     }
 
     static void saveToDownloads(
@@ -299,10 +344,11 @@ public final class PatchPdfShare {
                 try {
                     if (Build.VERSION.SDK_INT >= 29) {
                         saveWithMediaStore(appCtx, pdfFile, displayName);
+                        toast(appCtx, "ダウンロードに保存しました");
                     } else {
-                        saveLegacy(appCtx, pdfFile, displayName);
+                        File saved = saveLegacy(appCtx, pdfFile, displayName);
+                        toast(appCtx, "アプリ領域の Download に保存しました: " + saved.getName());
                     }
-                    toast(appCtx, "ダウンロードに保存しました: " + displayName);
                 } catch (Throwable e) {
                     toast(appCtx, "保存に失敗しました");
                 }
@@ -345,7 +391,7 @@ public final class PatchPdfShare {
         }
     }
 
-    static void saveLegacy(Context appCtx, File src, String displayName) throws IOException {
+    static File saveLegacy(Context appCtx, File src, String displayName) throws IOException {
         File dir = appCtx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
         if (dir == null) {
             throw new IOException("external downloads dir unavailable");
@@ -353,7 +399,30 @@ public final class PatchPdfShare {
         if (!dir.exists() && !dir.mkdirs()) {
             throw new IOException("failed to create downloads dir");
         }
-        copyFile(src, new File(dir, displayName));
+        File dst = uniqueFile(dir, displayName);
+        copyFile(src, dst);
+        return dst;
+    }
+
+    static File uniqueFile(File dir, String displayName) {
+        File candidate = new File(dir, displayName);
+        if (!candidate.exists()) {
+            return candidate;
+        }
+        String base = displayName;
+        String ext = "";
+        int dot = displayName.lastIndexOf('.');
+        if (dot > 0) {
+            base = displayName.substring(0, dot);
+            ext = displayName.substring(dot);
+        }
+        for (int i = 1; i < 1000; i++) {
+            File next = new File(dir, base + " (" + i + ")" + ext);
+            if (!next.exists()) {
+                return next;
+            }
+        }
+        return new File(dir, base + "_" + System.currentTimeMillis() + ext);
     }
 
     static void copyFile(File src, File dst) throws IOException {

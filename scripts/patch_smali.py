@@ -142,6 +142,7 @@ M_DELAY_MEAL = "# domico-patch: shorten meal page-change delay (gated)"
 M_NOTICE_TEXT = "# domico-patch: notice text select/copy & linkify (gated)"
 M_PDF_SHARE_NOTICE = "# domico-patch: pdf share toolbar button (notice PDF, gated)"
 M_PDF_SHARE_EMERGENCY = "# domico-patch: pdf share toolbar button (emergency PDF, gated)"
+M_PDF_SHARE_EMERGENCY_CACHED = "# domico-patch: pdf share toolbar button (emergency PDF cached, gated)"
 
 
 def log(m):
@@ -1812,6 +1813,30 @@ def patch_delay_meal(base_dir, check_only):
     )
 
 
+def _first_param_clobber(lines, method_start, end_idx, regs):
+    """method_start+1..end_idx で regs のいずれかを破壊（直接または wide スピル）する要因を返す。
+
+    問題が無ければ None を返す。レジスタ宣言が読めない場合も安全側で文字列を返す。
+    """
+    locals_count = _method_locals(lines, method_start)
+    if locals_count is None:
+        return "register declaration missing"
+    targets = {_abs_reg(r, locals_count): r for r in regs}
+    for k in range(method_start + 1, end_idx):
+        m = INSN_RE.match(lines[k])
+        if not m:
+            continue
+        opcode, dest = m.group(1), m.group(2)
+        if opcode.startswith(NON_DEST_OPCODE_PREFIXES):
+            continue
+        written = _abs_reg(dest, locals_count)
+        if written in targets:
+            return f"{targets[written]} (direct)"
+        if (written + 1) in targets and _writes_wide(opcode):
+            return f"{targets[written + 1]} (wide spill from {dest})"
+    return None
+
+
 # ---- patch 22: notice detail text select/copy & linkify --------------------
 
 PKG_NOTICE_TEXT = PATCH_PKG + "PatchNoticeText;"
@@ -1847,18 +1872,18 @@ def patch_notice_text(base_dir, check_only):
             f"expected 1 setAutoLinkOnClickListener call in displayContentNormal, found {len(hits)}"
         )
     anchor, indent = hits[0]
-    clobbered = _first_param_write(lines[start + 1 : anchor], {"p0", "p1"})
+    clobbered = _first_param_clobber(lines, start, anchor, {"p0"})
     if clobbered is not None:
         return False, False, (
-            f"parameter {clobbered} overwritten before setAutoLinkOnClickListener "
+            f"parameter {clobbered} before setAutoLinkOnClickListener "
             f"in displayContentNormal"
         )
     if check_only:
         return True, False, "would enhance notice text in displayContentNormal [dry-run]"
     lines[anchor + 1 : anchor + 1] = [
         f"{indent}{M_NOTICE_TEXT}\n",
-        f"{indent}invoke-static/range {{p0 .. p1}}, {PKG_NOTICE_TEXT}->"
-        f"enhance(Landroidx/fragment/app/Fragment;Ljava/lang/Object;)V\n",
+        f"{indent}invoke-static/range {{p0 .. p0}}, {PKG_NOTICE_TEXT}->"
+        f"enhance(Landroidx/fragment/app/Fragment;)V\n",
     ]
     write_lines(path, lines)
     return True, True, "enhanced notice text in displayContentNormal"
@@ -1872,6 +1897,10 @@ PDF_HIDE_LOADING_RE = re.compile(
     r"Lvn/com/bravesoft/androidapp/ui/PDFViewFragment;->hideLoading\(\)V\s*$"
 )
 PDF_CONFIG_LOAD_CALL = "Lcom/github/barteksc/pdfviewer/PDFView$Configurator;->load()V"
+PDF_CONFIG_LOAD_RE = re.compile(
+    r"^(\s*)invoke-virtual\s*\{[vp]\d+\},\s*"
+    r"Lcom/github/barteksc/pdfviewer/PDFView\$Configurator;->load\(\)V\s*$"
+)
 RETURN_VOID_RE = re.compile(r"^(\s*)return-void\s*$")
 
 
@@ -1885,9 +1914,6 @@ def patch_pdf_share_notice(base_dir, check_only):
     start, end = method_bounds(lines, ".method public onDownloadComplete()V")
     if start is None or end is None:
         return False, False, "PDFViewFragment$init$2.onDownloadComplete() not found"
-    locals_count = _method_locals(lines, start)
-    if locals_count is None:
-        return False, False, "register declaration not found in onDownloadComplete"
 
     hits = [
         (k, m.group(1), m.group(2))
@@ -1899,18 +1925,13 @@ def patch_pdf_share_notice(base_dir, check_only):
             f"expected 1 PDFViewFragment->hideLoading() in onDownloadComplete, found {len(hits)}"
         )
     anchor, indent, frag_reg = hits[0]
-    frag_abs = _abs_reg(frag_reg, locals_count)
-    if frag_abs > INVOKE_STATIC_MAX_REG:
-        return False, False, (
-            f"fragment register {frag_reg}(v{frag_abs}) out of 4-bit range in onDownloadComplete"
-        )
     if check_only:
         return True, False, (
             f"would install PDF share button in onDownloadComplete (frag={frag_reg}) [dry-run]"
         )
     lines[anchor + 1 : anchor + 1] = [
         f"{indent}{M_PDF_SHARE_NOTICE}\n",
-        f"{indent}invoke-static {{{frag_reg}}}, {PKG_PDF_SHARE}->"
+        f"{indent}invoke-static/range {{{frag_reg} .. {frag_reg}}}, {PKG_PDF_SHARE}->"
         f"install(Landroidx/fragment/app/Fragment;)V\n",
     ]
     write_lines(path, lines)
@@ -1922,32 +1943,81 @@ def patch_pdf_share_emergency(base_dir, check_only):
     if not path:
         return False, False, "EmergencyPDFFragment.smali not found"
     lines = read_lines(path)
-    if M_PDF_SHARE_EMERGENCY in "".join(lines):
+    joined = "".join(lines)
+    has_disp = M_PDF_SHARE_EMERGENCY in joined
+    has_cached = M_PDF_SHARE_EMERGENCY_CACHED in joined
+    if has_disp and has_cached:
         return True, False, "already patched - skipped"
-    start, end = method_bounds(lines, ".method private final displayPDFWithPath()V")
-    if start is None or end is None:
+    if has_disp != has_cached:
+        return False, False, (
+            f"inconsistent emergency PDF share patch state "
+            f"(display={has_disp}, cached={has_cached})"
+        )
+
+    # A: displayPDFWithPath()V（新規ダウンロード完了経路）
+    d_start, d_end = method_bounds(lines, ".method private final displayPDFWithPath()V")
+    if d_start is None or d_end is None:
         return False, False, "EmergencyPDFFragment.displayPDFWithPath() not found"
-    if not any(PDF_CONFIG_LOAD_CALL in lines[k] for k in range(start + 1, end)):
+    if not any(PDF_CONFIG_LOAD_CALL in lines[k] for k in range(d_start + 1, d_end)):
         return False, False, "PDFView$Configurator->load() not found in displayPDFWithPath"
     ret_hits = [
         (k, m.group(1))
-        for k in range(start + 1, end)
+        for k in range(d_start + 1, d_end)
         if (m := RETURN_VOID_RE.match(lines[k]))
     ]
     if len(ret_hits) != 1:
         return False, False, (
             f"expected 1 return-void in displayPDFWithPath, found {len(ret_hits)}"
         )
-    ret_idx, indent = ret_hits[0]
-    if check_only:
-        return True, False, "would install PDF share button in displayPDFWithPath [dry-run]"
-    lines[ret_idx:ret_idx] = [
-        f"{indent}{M_PDF_SHARE_EMERGENCY}\n",
-        f"{indent}invoke-static/range {{p0 .. p0}}, {PKG_PDF_SHARE}->"
-        f"install(Landroidx/fragment/app/Fragment;)V\n",
+    ret_idx, d_indent = ret_hits[0]
+    d_clob = _first_param_clobber(lines, d_start, ret_idx, {"p0"})
+    if d_clob is not None:
+        return False, False, f"parameter {d_clob} before return-void in displayPDFWithPath"
+
+    # B: init(View)V（既存キャッシュ表示経路）
+    i_start, i_end = method_bounds(lines, ".method protected init(Landroid/view/View;)V")
+    if i_start is None or i_end is None:
+        return False, False, "EmergencyPDFFragment.init(View) not found"
+    load_hits = [
+        (k, m.group(1))
+        for k in range(i_start + 1, i_end)
+        if (m := PDF_CONFIG_LOAD_RE.match(lines[k]))
     ]
+    if len(load_hits) != 1:
+        return False, False, (
+            f"expected 1 PDFView$Configurator->load() in init, found {len(load_hits)}"
+        )
+    load_idx, i_indent = load_hits[0]
+    i_clob = _first_param_clobber(lines, i_start, load_idx, {"p0"})
+    if i_clob is not None:
+        return False, False, f"parameter {i_clob} before load() in EmergencyPDFFragment.init"
+
+    if check_only:
+        return True, False, (
+            "would install PDF share button in displayPDFWithPath and init(cached) [dry-run]"
+        )
+    inserts = [
+        (
+            ret_idx,
+            [
+                f"{d_indent}{M_PDF_SHARE_EMERGENCY}\n",
+                f"{d_indent}invoke-static/range {{p0 .. p0}}, {PKG_PDF_SHARE}->"
+                f"install(Landroidx/fragment/app/Fragment;)V\n",
+            ],
+        ),
+        (
+            load_idx + 1,
+            [
+                f"{i_indent}{M_PDF_SHARE_EMERGENCY_CACHED}\n",
+                f"{i_indent}invoke-static/range {{p0 .. p0}}, {PKG_PDF_SHARE}->"
+                f"install(Landroidx/fragment/app/Fragment;)V\n",
+            ],
+        ),
+    ]
+    for pos, block in sorted(inserts, key=lambda item: item[0], reverse=True):
+        lines[pos:pos] = block
     write_lines(path, lines)
-    return True, True, "installed PDF share button in displayPDFWithPath"
+    return True, True, "installed PDF share button in displayPDFWithPath and init(cached)"
 
 
 # ---- driver ----------------------------------------------------------------
