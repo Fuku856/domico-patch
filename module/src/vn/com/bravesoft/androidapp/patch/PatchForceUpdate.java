@@ -2,6 +2,8 @@ package vn.com.bravesoft.androidapp.patch;
 
 import android.app.Activity;
 import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.widget.Toast;
 
@@ -29,6 +31,8 @@ public final class PatchForceUpdate {
 
     /** タブ切替ごとの更新確認 (ForceUpdateEvent) を間引く最小間隔 (15 分)。 */
     static final long THROTTLE_WINDOW_MS = 15L * 60L * 1000L;
+
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     /** 現プロセス内で検知した強制要求先の公式バージョン文字列 (未検知時は null)。 */
     private static volatile String detectedVersion;
@@ -93,8 +97,9 @@ public final class PatchForceUpdate {
     }
 
     /**
-     * {@code MainActivity.onResume()} が {@code forceUpdate()} を呼ぶ直前に時刻を記録する。
-     * {@code onResume()} 自体は起動時の画面遷移イベントに必須なため間引かない。
+     * {@code MainActivity} の {@code ForceUpdateDTO} 観測メソッドで、通信成功かつ
+     * 強制更新ダイアログで止まらず通常通過が確定した直前に時刻を記録する。
+     * オフライン失敗時や強制更新ブロック時に誤って間引き状態にしないための配置。
      */
     public static void markChecked() {
         lastCheckElapsedMs = SystemClock.elapsedRealtime();
@@ -112,14 +117,17 @@ public final class PatchForceUpdate {
                 && last > 0L
                 && now >= last
                 && (now - last) < THROTTLE_WINDOW_MS) {
-            // MealAppFragment の初回チュートリアルなど PassUpdateEvent 購読側の互換性を維持する。
-            try {
-                EventBus.getDefault().post(new PassUpdateEvent(true));
-            } catch (Throwable ignored) {
-            }
+            // openTab() の commit() → Fragment.onStart() より先に同期送信すると
+            // MealAppFragment の初回チュートリアル等が未登録で取り逃がすため次フレームへ遅延させる。
+            MAIN.post(() -> {
+                try {
+                    EventBus.getDefault().post(new PassUpdateEvent(true));
+                } catch (Throwable ignored) {
+                }
+            });
             return true;
         }
-        lastCheckElapsedMs = now;
+        // 実際の v1/settings 応答が成功して通過したときだけ markChecked() で記録する。
         return false;
     }
 }

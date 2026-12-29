@@ -91,7 +91,7 @@ adb shell am start -n jp.co.kyoritsu.domico/vn.com.bravesoft.androidapp.MainActi
 既定 ON で、アプリ復帰・起動時の確認（`onResume`）は維持しつつ、タブ切替による確認だけを 15 分間隔に間引き無駄な通信を減らす。
 
 ### 13. 画面操作の待機時間短縮
-外泊届一覧の下端スクロール読み込み（公式 1,000ms → 0ms）と食事画面の日付スワイプ後のカレンダー同期（公式 600ms → 100ms）に入る固定待機を短縮する（既定 ON）。
+外泊届一覧の下端スクロール読み込み（公式 1,000ms → 50ms）と食事画面の日付スワイプ後のカレンダー同期（公式 600ms → 100ms）に入る固定待機を短縮する（既定 ON）。
 
 詳細:
 - 調査メモ: [docs/findings.md](docs/findings.md)

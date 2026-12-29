@@ -414,21 +414,24 @@ val intent = Intent()
   - 自動リダイレクトで同じ URL に押し戻されるページから抜けられるよう、直前の `goBack()` から 1.5 秒以内に同一 URL のままなら `false` を返して画面を閉じる。
 
 ## 14. タブ切替時の更新確認間引き（既定 ON）
-- 対象: `MainActivity.smali`（`onResume` / `onForceUpdateEvent`）、`module/src/.../patch/PatchForceUpdate.java`（拡張）、
+- 対象: `MainActivity.smali`（`ForceUpdateDTO` 観測メソッド / `onForceUpdateEvent`）、`module/src/.../patch/PatchForceUpdate.java`（拡張）、
   コンパイル用スタブ `module/stubs/.../event/PassUpdateEvent.java`。設定は `PatchPrefs.throttleTabUpdateCheck`（キー `throttle_tab_update`、既定 true）。
 - **注入箇所**:
-  - `MainActivity.onResume()` の `AppModelView.forceUpdate()` 直前に `PatchForceUpdate.markChecked()` を挿入。
-  - `MainActivity.onForceUpdateEvent(ForceUpdateEvent)` の `checkNotNullParameter` 直後に `shouldThrottleEvent()` ゲートを挿入し、`true` なら `return-void`。
-- **設計理由**: `MainActivity.onResume()` 自体は `SplashFragment` の遷移トリガー（`CheckUpdateEvent`）に必須なため絶対に止めない。
-  `ForceUpdateEvent` 側だけを 15 分（`THROTTLE_WINDOW_MS`）間引き、スキップ時も `PassUpdateEvent(true)` を投げて `MealAppFragment` 等の購読側互換性を保つ。
+  - `MainActivity` の `ForceUpdateDTO` 観測メソッド内、通過確定パス 2 箇所（`isSendEventUpdate` 参照直前）に `PatchForceUpdate.markChecked()` を挿入。
+    通信開始前ではなく応答成功かつ通常通過確定時に記録することで、オフライン失敗時や強制更新ブロック時に誤って間引き状態になるのを防ぐ。
+  - `MainActivity.onForceUpdateEvent(ForceUpdateEvent)` の `checkNotNullParameter` 直後に `shouldThrottleEvent()` ゲートを挿入し、`true` なら `return-void`
+    （スクラッチには `checkNotNullParameter` 第 2 引数レジスタを動的抽出し、4-bit 範囲を検証）。
+- **設計理由**: `MainActivity.onResume()` 自体は `SplashFragment` の遷移トリガー（`CheckUpdateEvent`）に必須なため一切触らない。
+  `ForceUpdateEvent` 側だけを 15 分（`THROTTLE_WINDOW_MS`）間引き、スキップ時は `PassUpdateEvent(true)` を次フレームへ遅延投稿して
+  `MealAppFragment`（`openTab()` の `commit()` → `onStart()` 完了後）等の購読側互換性を保つ。
 
 ## 15. 画面操作の固定待機短縮（既定 ON）
 - 対象: `ui/OvernightReportFragment$iniRecyclerView$1$2.smali`（`onInfiniteScroll`）・
   `ui/MealAppFragment$callBackPageChange$1.smali`（`onPageSelected$lambda$*`）、
   新規 `module/src/.../patch/PatchDelay.java`。設定は `PatchPrefs.uiDelaySkip`（キー `ui_delay_skip`、既定 true）。
-- **動作**: `Handler.postDelayed(Runnable, J)` の遅延 wide レジスタ対を `PatchDelay.overnightScrollDelay`（公式 1000ms → 0ms）
+- **動作**: `Handler.postDelayed(Runnable, J)` の遅延 wide レジスタ対を `PatchDelay.overnightScrollDelay`（公式 1000ms → 50ms、直前 `smoothScrollToPosition` のレイアウト反映待ち）
   および `PatchDelay.mealPageDelay`（公式 600ms → 100ms、アニメーション競合回避の最小猶予）で置換。
-  `Math.min` により公式が短くしたときに逆に遅くならない。
+  `Math.max(0L, Math.min(...))` により負値および公式が短くしたときに逆に遅くなる事態を防ぐ。
 
 ## ビルド方式: dex 差し替え（apktool 全体リビルドは使わない）
 apktool で `resources.arsc` / `AndroidManifest.xml` を再エンコードすると、一部端末（Xiaomi/HyperOS 等）が `INSTALL_FAILED_USER_RESTRICTED: Invalid apk` で弾く。そこで **外科的 dex 差し替え** に変更した。

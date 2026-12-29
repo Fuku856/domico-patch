@@ -45,8 +45,8 @@ Domico 非公式パッチ群の smali 適用スクリプト。
      PatchWebViewDark.wrap を呼び、CSS + 計算スタイル JS 注入でダーク化する。
   19. WebView 戻る操作(MainActivity$setUpBackPress$1.handleOnBackPressed):
      deniedBackPress 判定直後に PatchWebViewBack.handleBack を挿入する。
-  20. タブ切替時の更新確認間引き(MainActivity.onResume / onForceUpdateEvent):
-     onResume の forceUpdate 直前で時刻記録し、onForceUpdateEvent を 15 分間引く。
+  20. タブ切替時の更新確認間引き(MainActivity の ForceUpdateDTO 観測メソッド / onForceUpdateEvent):
+     通過確定パス 2 箇所で時刻記録し、onForceUpdateEvent を 15 分間引く。
   21. 画面操作の固定待機短縮(OvernightReportFragment / MealAppFragment):
      Handler.postDelayed の遅延値を PatchDelay で短縮する。
 
@@ -125,7 +125,7 @@ M_OPENCHECKIN_INTENT = "# domico-patch: open check-in screen (new intent)"
 M_OPENCHECKIN_MENU = "# domico-patch: open check-in screen (menu response)"
 M_WEBVIEW_DARK = "# domico-patch: webview-dark-client"
 M_WEBVIEW_BACK = "# domico-patch: webview-back"
-M_FORCEUPDATE_MARK = "# domico-patch: mark force-update checked on resume"
+M_FORCEUPDATE_MARK = "# domico-patch: mark force-update checked on pass"
 M_FORCEUPDATE_THROTTLE = "# domico-patch: throttle tab force-update event (gated)"
 M_DELAY_OVERNIGHT = "# domico-patch: shorten overnight infinite-scroll delay (gated)"
 M_DELAY_MEAL = "# domico-patch: shorten meal page-change delay (gated)"
@@ -1585,11 +1585,16 @@ FORCE_UPDATE_CALL_RE = re.compile(
     r"^(\s*)invoke-virtual\s*\{[vp]\d+\},\s*"
     r"Lvn/com/bravesoft/androidapp/modelview/AppModelView;->forceUpdate\(\)V\s*$"
 )
+IS_SEND_EVENT_UPDATE_RE = re.compile(
+    r"^(\s*)iget-boolean\s+[vp]\d+,\s*p0,\s*"
+    r"Lvn/com/bravesoft/androidapp/MainActivity;->isSendEventUpdate:Z\s*$"
+)
 CHECK_NOT_NULL_PARAM_RE = re.compile(
-    r"^(\s*)invoke-static\s*\{[vp]\d+,\s*[vp]\d+\},\s*"
+    r"^(\s*)invoke-static\s*\{[vp]\d+,\s*([vp]\d+)\},\s*"
     r"Lkotlin/jvm/internal/Intrinsics;->checkNotNullParameter\("
     r"Ljava/lang/Object;Ljava/lang/String;\)V\s*$"
 )
+FORCEUPDATE_PASS_EXPECTED = 2
 
 
 def patch_forceupdate_throttle(base_dir, check_only):
@@ -1607,18 +1612,35 @@ def patch_forceupdate_throttle(base_dir, check_only):
             f"inconsistent throttle patch state (mark={has_mark}, throttle={has_throttle})"
         )
 
-    # A: MainActivity.onResume() の forceUpdate() 直前で時刻記録
-    r_start, r_end = method_bounds(lines, ".method protected onResume()V")
-    if r_start is None or r_end is None:
-        return False, False, "MainActivity.onResume()V not found"
-    resume_hits = [
-        (k, m.group(1))
-        for k in range(r_start + 1, r_end)
-        if (m := FORCE_UPDATE_CALL_RE.match(lines[k]))
-    ]
-    if len(resume_hits) != 1:
+    # A: ForceUpdateDTO 観測メソッドの通過確定パス (isSendEventUpdate 参照直前) 2 箇所で時刻記録
+    candidates = []
+    i = 0
+    while i < len(lines):
+        if FORCEUPDATE_METHOD_RE.match(lines[i]):
+            s, e = i, None
+            for j in range(s + 1, len(lines)):
+                if lines[j].startswith(".end method"):
+                    e = j
+                    break
+            if e is not None and any(ISFORCEUPDATE_CALL in lines[k] for k in range(s, e + 1)):
+                candidates.append((s, e))
+            i = (e + 1) if e is not None else (i + 1)
+            continue
+        i += 1
+    if len(candidates) != 1:
         return False, False, (
-            f"expected 1 AppModelView.forceUpdate() in onResume, found {len(resume_hits)}"
+            f"expected 1 ForceUpdateDTO observer method in MainActivity, found {len(candidates)}"
+        )
+    ms, me = candidates[0]
+    pass_hits = [
+        (k, m.group(1))
+        for k in range(ms + 1, me)
+        if (m := IS_SEND_EVENT_UPDATE_RE.match(lines[k]))
+    ]
+    if len(pass_hits) != FORCEUPDATE_PASS_EXPECTED:
+        return False, False, (
+            f"expected {FORCEUPDATE_PASS_EXPECTED} isSendEventUpdate reads in "
+            f"ForceUpdateDTO observer, found {len(pass_hits)}"
         )
 
     # B: MainActivity.onForceUpdateEvent() の checkNotNullParameter 直後で間引き判定
@@ -1634,7 +1656,7 @@ def patch_forceupdate_throttle(base_dir, check_only):
     if not any(FORCE_UPDATE_CALL_RE.match(lines[k]) for k in range(e_start + 1, e_end)):
         return False, False, "AppModelView.forceUpdate() not found in onForceUpdateEvent"
     null_hits = [
-        (k, m.group(1))
+        (k, m.group(1), m.group(2))
         for k in range(e_start + 1, e_end)
         if (m := CHECK_NOT_NULL_PARAM_RE.match(lines[k]))
     ]
@@ -1642,41 +1664,47 @@ def patch_forceupdate_throttle(base_dir, check_only):
         return False, False, (
             f"expected 1 checkNotNullParameter in onForceUpdateEvent, found {len(null_hits)}"
         )
+    e_idx, e_indent, scratch = null_hits[0]
+    if _abs_reg(scratch, locals_count) > INVOKE_STATIC_MAX_REG:
+        return False, False, (
+            f"onForceUpdateEvent scratch register {scratch} is out of 4-bit range"
+        )
 
     if check_only:
-        return True, False, "would throttle onForceUpdateEvent and mark onResume [dry-run]"
+        return True, False, (
+            f"would mark {len(pass_hits)} pass path(s) and throttle "
+            f"onForceUpdateEvent (scratch={scratch}) [dry-run]"
+        )
 
     # 後ろの行から挿入してインデックスズレを防ぐ
-    r_idx, r_indent = resume_hits[0]
-    e_idx, e_indent = null_hits[0]
-    inserts = sorted(
+    inserts = []
+    for n, (p_idx, p_indent) in enumerate(pass_hits):
+        marker = M_FORCEUPDATE_MARK if n == 0 else f"{M_FORCEUPDATE_MARK} ({n})"
+        inserts.append((
+            p_idx,
+            [
+                f"{p_indent}{marker}\n",
+                f"{p_indent}invoke-static {{}}, {PKG_FORCEUPDATE}->markChecked()V\n",
+            ],
+        ))
+    inserts.append((
+        e_idx + 1,
         [
-            (
-                r_idx,
-                [
-                    f"{r_indent}{M_FORCEUPDATE_MARK}\n",
-                    f"{r_indent}invoke-static {{}}, {PKG_FORCEUPDATE}->markChecked()V\n",
-                ],
-            ),
-            (
-                e_idx + 1,
-                [
-                    f"{e_indent}{M_FORCEUPDATE_THROTTLE}\n",
-                    f"{e_indent}invoke-static {{}}, {PKG_FORCEUPDATE}->shouldThrottleEvent()Z\n",
-                    f"{e_indent}move-result v0\n",
-                    f"{e_indent}if-eqz v0, :domico_fu_throttle_pass\n",
-                    f"{e_indent}return-void\n",
-                    f"{e_indent}:domico_fu_throttle_pass\n",
-                ],
-            ),
+            f"{e_indent}{M_FORCEUPDATE_THROTTLE}\n",
+            f"{e_indent}invoke-static {{}}, {PKG_FORCEUPDATE}->shouldThrottleEvent()Z\n",
+            f"{e_indent}move-result {scratch}\n",
+            f"{e_indent}if-eqz {scratch}, :domico_fu_throttle_pass\n",
+            f"{e_indent}return-void\n",
+            f"{e_indent}:domico_fu_throttle_pass\n",
         ],
-        key=lambda item: item[0],
-        reverse=True,
-    )
-    for pos, block in inserts:
+    ))
+    for pos, block in sorted(inserts, key=lambda item: item[0], reverse=True):
         lines[pos:pos] = block
     write_lines(path, lines)
-    return True, True, "throttled onForceUpdateEvent and marked onResume"
+    return True, True, (
+        f"marked {len(pass_hits)} pass path(s) and throttled "
+        f"onForceUpdateEvent (scratch={scratch})"
+    )
 
 
 # ---- patch 21: shorten fixed postDelayed waits (Overnight / Meal) ----------

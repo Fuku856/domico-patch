@@ -12,14 +12,18 @@ import patch_smali  # noqa: E402
 SAMPLE_MAIN = """\
 .class public final Lvn/com/bravesoft/androidapp/MainActivity;
 
-.method protected onResume()V
-    .registers 4
+.method private static final observeViewModel$lambda$4(Lvn/com/bravesoft/androidapp/MainActivity;Lvn/com/bravesoft/androidapp/model/ForceUpdateDTO;)V
+    .registers 6
 
-    invoke-super {p0}, Landroidx/appcompat/app/AppCompatActivity;->onResume()V
+    invoke-virtual {p1}, Lvn/com/bravesoft/androidapp/model/ForceUpdateDTO;->isForceUpdate()Ljava/lang/Boolean;
 
-    iget-object v0, p0, Lvn/com/bravesoft/androidapp/MainActivity;->viewModel:Lvn/com/bravesoft/androidapp/modelview/AppModelView;
+    :cond_8b
+    iget-boolean p1, p0, Lvn/com/bravesoft/androidapp/MainActivity;->isSendEventUpdate:Z
 
-    invoke-virtual {v0}, Lvn/com/bravesoft/androidapp/modelview/AppModelView;->forceUpdate()V
+    return-void
+
+    :cond_b0
+    iget-boolean p1, p0, Lvn/com/bravesoft/androidapp/MainActivity;->isSendEventUpdate:Z
 
     return-void
 .end method
@@ -81,22 +85,47 @@ class PatchThrottleDelayTests(unittest.TestCase):
                 out = f.read()
             return first, second, out
 
-    def test_throttle_injects_both_and_is_idempotent(self):
+    def test_throttle_injects_both_pass_paths_and_event_and_is_idempotent(self):
         first, second, out = self._run(
             patch_smali.patch_forceupdate_throttle, patch_smali.REL_MAINACTIVITY, SAMPLE_MAIN
         )
         self.assertEqual(first[:2], (True, True))
         self.assertEqual(second[:2], (True, False))
-        self.assertEqual(out.count("PatchForceUpdate;->markChecked()V"), 1)
+        self.assertEqual(out.count("PatchForceUpdate;->markChecked()V"), 2)
         self.assertEqual(out.count("PatchForceUpdate;->shouldThrottleEvent()Z"), 1)
         self.assertLess(
             out.index("PatchForceUpdate;->markChecked()V"),
-            out.index("AppModelView;->forceUpdate()V"),
+            out.index("isSendEventUpdate:Z"),
         )
         self.assertLess(
             out.index("checkNotNullParameter"),
             out.index("PatchForceUpdate;->shouldThrottleEvent()Z"),
         )
+
+    def test_throttle_reuses_dynamic_scratch_register(self):
+        src = SAMPLE_MAIN.replace('const-string v0, "event"', 'const-string v1, "event"').replace(
+            "invoke-static {p1, v0}", "invoke-static {p1, v1}"
+        )
+        first, second, out = self._run(
+            patch_smali.patch_forceupdate_throttle, patch_smali.REL_MAINACTIVITY, src
+        )
+        self.assertEqual(first[:2], (True, True))
+        self.assertEqual(second[:2], (True, False))
+        self.assertIn("move-result v1", out)
+        self.assertIn("if-eqz v1, :domico_fu_throttle_pass", out)
+
+    def test_throttle_fails_when_scratch_register_out_of_range(self):
+        src = (
+            SAMPLE_MAIN.replace(".registers 3", ".registers 19")
+            .replace('const-string v0, "event"', 'const-string v16, "event"')
+            .replace("invoke-static {p1, v0}", "invoke-static {p1, v16}")
+        )
+        first, _second, out = self._run(
+            patch_smali.patch_forceupdate_throttle, patch_smali.REL_MAINACTIVITY, src
+        )
+        self.assertFalse(first[0])
+        self.assertIn("4-bit range", first[2])
+        self.assertEqual(out, src)
 
     def test_throttle_check_only_does_not_write(self):
         first, _second, out = self._run(
@@ -119,13 +148,30 @@ class PatchThrottleDelayTests(unittest.TestCase):
         self.assertIn("inconsistent", first[2])
         self.assertEqual(out, partial)
 
+    def test_throttle_fails_when_pass_path_count_mismatch(self):
+        one_only = SAMPLE_MAIN.replace(
+            "    iget-boolean p1, p0, Lvn/com/bravesoft/androidapp/MainActivity;->isSendEventUpdate:Z\n",
+            "",
+            1,
+        )
+        three = SAMPLE_MAIN.replace(
+            "    :cond_b0\n",
+            "    iget-boolean p1, p0, Lvn/com/bravesoft/androidapp/MainActivity;->isSendEventUpdate:Z\n\n    :cond_b0\n",
+        )
+        for src in (one_only, three):
+            first, _second, out = self._run(
+                patch_smali.patch_forceupdate_throttle, patch_smali.REL_MAINACTIVITY, src
+            )
+            self.assertFalse(first[0])
+            self.assertEqual(out, src)
+
     def test_throttle_fails_when_missing_targets(self):
         with tempfile.TemporaryDirectory() as root:
             self.assertFalse(patch_smali.patch_forceupdate_throttle(root, False)[0])
         cases = [
-            SAMPLE_MAIN.replace("onResume()V", "otherResume()V"),
+            SAMPLE_MAIN.replace("isForceUpdate()Ljava/lang/Boolean;", "other()Ljava/lang/Boolean;"),
             SAMPLE_MAIN.replace("onForceUpdateEvent(", "otherEvent("),
-            SAMPLE_MAIN.replace("forceUpdate()V", "other()V", 1),
+            SAMPLE_MAIN.replace("forceUpdate()V", "other()V"),
             SAMPLE_MAIN.replace("checkNotNullParameter", "otherCheck"),
             SAMPLE_MAIN.replace(".registers 3", ".locals 0"),
         ]
@@ -170,6 +216,18 @@ class PatchThrottleDelayTests(unittest.TestCase):
         self.assertEqual(first[:2], (True, True))
         self.assertIn("invoke-static/range {v18 .. v19},", out)
         self.assertIn("move-result-wide v18", out)
+
+    def test_delay_fails_when_non_range_out_of_4bit_range(self):
+        src = SAMPLE_OVERNIGHT.replace(".registers 6", ".registers 20").replace(
+            "invoke-virtual {v0, v2, v3, v4}",
+            "invoke-virtual {v0, v2, v16, v17}",
+        )
+        first, _second, out = self._run(
+            patch_smali.patch_delay_overnight, patch_smali.REL_OVERNIGHT_SCROLL, src
+        )
+        self.assertFalse(first[0])
+        self.assertIn("4-bit range", first[2])
+        self.assertEqual(out, src)
 
     def test_delay_fails_when_beyond_move_result_wide_limit(self):
         src = SAMPLE_OVERNIGHT.replace(".registers 6", ".registers 260").replace(
