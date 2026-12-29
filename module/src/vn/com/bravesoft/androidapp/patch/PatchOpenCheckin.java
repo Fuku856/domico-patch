@@ -67,20 +67,33 @@ public final class PatchOpenCheckin {
             if (savedInstanceState != null || !MAIN_ACTIVITY.equals(activity.getClass().getName())) {
                 return;
             }
-            if (!PatchPrefs.openCheckinEnabled) {
-                pendingUntil = 0L;
-                return;
-            }
             Intent intent = activity.getIntent();
-            if (!isRequest(intent)
-                    || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+            if (intent != null
+                    && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
                 pendingUntil = 0L;
+                PatchStartTab.clearPending();
                 return;
             }
-            pendingWantsScreen = VALUE_CHECKIN.equals(intent.getStringExtra(EXTRA_OPEN));
+            if (!isAuthorized(activity, intent) || !isRequest(intent)) {
+                pendingUntil = 0L;
+                PatchStartTab.clearPending();
+                return;
+            }
+            String value = intent.getStringExtra(EXTRA_OPEN);
             // 同じ Intent で二度開かないように消費する
             intent.removeExtra(EXTRA_OPEN);
+            intent.removeExtra(PatchShortcuts.EXTRA_SHORTCUT_TOKEN);
+            int tabIndex = PatchStartTab.tabIndexOf(value);
+            if (tabIndex >= 0) {
+                pendingUntil = 0L;
+                PatchStartTab.requestTab(tabIndex);
+                Log.i(TAG, "open tab: requested (tab=" + tabIndex + ")");
+                return;
+            }
+            pendingWantsScreen = VALUE_CHECKIN.equals(value);
             pendingUntil = SystemClock.elapsedRealtime() + REQUEST_TTL_MS;
+            // 既定の起動タブが別タブでもチェックイン画面を確実に開けるようホームタブを強制選択する
+            PatchStartTab.requestTab(PatchStartTab.TAB_HOME);
             Log.i(TAG, "open check-in: requested (screen=" + pendingWantsScreen + ")");
         } catch (Throwable t) {
             Log.w(TAG, "open check-in: onActivityCreated failed", t);
@@ -94,7 +107,7 @@ public final class PatchOpenCheckin {
      */
     public static void onNewIntent(Activity activity, Intent intent) {
         try {
-            if (!PatchPrefs.openCheckinEnabled || !isRequest(intent)) {
+            if (!isAuthorized(activity, intent) || !isRequest(intent)) {
                 return;
             }
             Intent restart = new Intent(intent);
@@ -125,9 +138,6 @@ public final class PatchOpenCheckin {
                 return;
             }
             pendingUntil = 0L;
-            if (!PatchPrefs.openCheckinEnabled) {
-                return;
-            }
             Integer reservationId = dto.getReservationId();
             int action = PatchOpenCheckinRule.decide(pendingWantsScreen, dto.isReserved(),
                     reservationId, dto.getCheckIn(), dto.isCheckInTime(),
@@ -204,11 +214,17 @@ public final class PatchOpenCheckin {
         Log.i(TAG, "open check-in: " + message);
     }
 
+    private static boolean isAuthorized(Context ctx, Intent intent) {
+        return PatchPrefs.openCheckinEnabled || PatchShortcuts.isValidShortcutIntent(ctx, intent);
+    }
+
     private static boolean isRequest(Intent intent) {
         if (intent == null) {
             return false;
         }
         String value = intent.getStringExtra(EXTRA_OPEN);
-        return VALUE_CHECKIN_COMPLETED.equals(value) || VALUE_CHECKIN.equals(value);
+        return VALUE_CHECKIN_COMPLETED.equals(value)
+                || VALUE_CHECKIN.equals(value)
+                || PatchStartTab.tabIndexOf(value) >= 0;
     }
 }

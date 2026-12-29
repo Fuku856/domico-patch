@@ -381,6 +381,10 @@ val intent = Intent()
   （ユーザーが予約済みの自動送信は、ホームの取り直しをきっかけに走ることがある）。
 - ラムダ連番は版でずれ得るので、`setupObserveModelView$lambda$N(HomeFragment, MenuForDayDTO)` の形で
   `setupHomeData` を呼ぶものがちょうど 1 つでなければ FAIL。
+- **タブ指定拡張とショートカット認可**: `domico_patch_open` に `home` / `meal` / `message` / `overnight` / `menu` を渡すと
+  `PatchStartTab.requestTab(tabIndex)` で対応タブを直接開く（`checkin` / `checkin_completed` 時も `TAB_HOME` を強制選択する）。
+  認可条件は `PatchPrefs.openCheckinEnabled || PatchShortcuts.isValidShortcutIntent(ctx, intent)` とし、
+  外部アプリからの偽装を防ぎつつ §19 のランチャーショートカットは独立して動作する。
 
 ## 12. WebView のダークモード対応（既定 ON・ダークモード連動）
 - 対象: `ui/NoticeDetailFragment.smali`（`displayWebViewContent`）・`ui/WebViewFragment.smali`（`setupWebView`）、
@@ -458,6 +462,25 @@ val intent = Intent()
 - **FileProvider の制約回避**: 公式 `res/xml/file_paths.xml` は `<external-path name="kyoritsu_photo" path="." />` のみを許可しており、`getFilesDir()` 配下の PDF をそのまま `FileProvider.getUriForFile` に渡せない。そのため、共有・外部起動時はバックグラウンドスレッドで `getExternalCacheDir()/shared_pdf/<timestamp>_<seq>/<sanitized>.pdf` へ分離コピーして閲覧中ファイルとの上書き競合を防ぎ、1 時間超の古いファイル・サブディレクトリを掃除したうえで `ctx.getPackageName() + ".provider"` の authority から URI を発行する（`--package` デバッグビルドにも対応）。`Intent.createChooser` にも `FLAG_GRANT_READ_URI_PERMISSION` を付与する。
 - **ファイル名サニタイズ**: 最大長で切り詰めた後に先頭・末尾のドットと空白を除去し、空なら `domico_document.pdf` にフォールバックする。
 - **ダウンロード保存**: API 29+ は `MediaStore.Downloads.EXTERNAL_CONTENT_URI`（`IS_PENDING=1` → 書き込み → `IS_PENDING=0`、例外時は `delete`）、API 28 以下は `getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)` へ連番で重複回避して保存し、トーストで保存先を案内する。
+
+## 18. 既定の起動タブ・Intent タブ指定
+- 対象: `ui/MainTabHostFragment.smali`（`init`）、
+  新規 `module/src/.../patch/PatchStartTab.java`・`PatchStartTabChoiceListener.java`。
+  設定は `PatchPrefs.startTab`（int, キー `start_tab`、0..4、既定 0=ホーム）。
+- **注入箇所**: `MainTabHostFragment.init(View)` 内の単一 `iget-object ..., p0, mSelectedTab` の直前に
+  `PatchStartTab.apply(p0)` を `/range` 形式で挿入（`mSelectedTab` / `getMNoticeId` / `getMSurveyId` の存在および `p0` 非破壊を検証）。
+- **優先順位と誤上書き防止**:
+  - `WeakHashMap<Fragment, Boolean>` で初回適用済みを記録し、別画面から戻って `init` が再実行されたときにユーザーが選んだタブを上書きしない。
+  - `PatchStartTab.requestTab` によるペンディング要求（ショートカット／Intent、TTL 30 秒）が最優先。
+  - ペンディング要求が無い場合、`mSelectedTab` / `getMNoticeId()` / `getMSurveyId()` がすべて `null` の初回表示時だけ既定タブを設定する（公式プッシュ通知の遷移先を壊さない）。
+
+## 19. アプリアイコン長押しショートカット（既定 ON、Android 7.1+）
+- 対象: 新規 `module/src/.../patch/PatchShortcuts.java`、`PatchInit.java`、`PatchSettingsDialog.java`。
+  設定は `PatchPrefs.shortcutsEnabled`（キー `shortcuts_enabled`、既定 true）およびインストール固有ランダムトークン `shortcut_token`（UUID）。
+- **動作**: `PatchInit.onAppCreate` と設定トグル変更時に `ShortcutManager.setDynamicShortcuts` で
+  「チェックイン（`checkin`）」「食事予約（`meal`）」「メッセージ（`message`）」「外泊届（`overnight`）」の 4 件を同期する（OFF 時は `removeAllDynamicShortcuts()`）。
+- **アイコン生成**: スプリット依存や `StateListDrawable` 非対応を避けるため、`Canvas` で 108×108px ビットマップを描画し、API 26+ は `Icon.createWithAdaptiveBitmap`、API 25 は `Icon.createWithBitmap` で登録する。
+- **なりすまし防止**: 各 Intent へ `domico_patch_shortcut_token`（`shortcut_token`）を埋め込み、一致する場合のみ `open_checkin_intent` OFF でも受け付ける。
 
 ## ビルド方式: dex 差し替え（apktool 全体リビルドは使わない）
 apktool で `resources.arsc` / `AndroidManifest.xml` を再エンコードすると、一部端末（Xiaomi/HyperOS 等）が `INSTALL_FAILED_USER_RESTRICTED: Invalid apk` で弾く。そこで **外科的 dex 差し替え** に変更した。

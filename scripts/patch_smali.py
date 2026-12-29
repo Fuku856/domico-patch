@@ -53,6 +53,8 @@ Domico 非公式パッチ群の smali 適用スクリプト。
      setAutoLinkOnClickListener 直後で PatchNoticeText.enhance を呼ぶ。
   23. PDF 共有・外部アプリで開く・保存(PDFViewFragment$init$2 / EmergencyPDFFragment):
      読み込み完了後に PatchPdfShare.install を呼ぶ。
+  24. 既定の起動タブ・Intent タブ指定(MainTabHostFragment.init):
+     mSelectedTab 読み出し直前で PatchStartTab.apply を呼ぶ。
 
 番号は本ファイル内の節番号("# ---- patch N")で、README / docs/patch-notes.md の
 見出し番号とは独立している(各文書は機能の並びで番号を振る)。
@@ -143,6 +145,7 @@ M_NOTICE_TEXT = "# domico-patch: notice text select/copy & linkify (gated)"
 M_PDF_SHARE_NOTICE = "# domico-patch: pdf share toolbar button (notice PDF, gated)"
 M_PDF_SHARE_EMERGENCY = "# domico-patch: pdf share toolbar button (emergency PDF, gated)"
 M_PDF_SHARE_EMERGENCY_CACHED = "# domico-patch: pdf share toolbar button (emergency PDF cached, gated)"
+M_START_TAB = "# domico-patch: apply default start tab or shortcut tab"
 
 
 def log(m):
@@ -2020,6 +2023,64 @@ def patch_pdf_share_emergency(base_dir, check_only):
     return True, True, "installed PDF share button in displayPDFWithPath and init(cached)"
 
 
+# ---- patch 24: default start tab / Intent / shortcut tab selection ---------
+
+PKG_START_TAB = PATCH_PKG + "PatchStartTab;"
+M_SELECTED_TAB_FIELD = ".field private mSelectedTab:Ljava/lang/Integer;"
+GET_M_NOTICE_ID_SIG = ".method private final getMNoticeId()Ljava/lang/Integer;"
+GET_M_SURVEY_ID_SIG = ".method private final getMSurveyId()Ljava/lang/Integer;"
+M_SELECTED_TAB_READ_RE = re.compile(
+    r"^(\s*)iget-object\s+[vp]\d+,\s*p0,\s*"
+    r"Lvn/com/bravesoft/androidapp/ui/MainTabHostFragment;->mSelectedTab:Ljava/lang/Integer;\s*$"
+)
+
+
+def patch_start_tab(base_dir, check_only):
+    _root, path = find_smali_dir(base_dir, REL_TABHOST)
+    if not path:
+        return False, False, "MainTabHostFragment.smali not found"
+    lines = read_lines(path)
+    joined = "".join(lines)
+    if M_START_TAB in joined:
+        return True, False, "already patched - skipped"
+    # PatchStartTab が反射で読み書きするメンバの存在をビルド時に保証する
+    if not any(ln.strip() == M_SELECTED_TAB_FIELD for ln in lines):
+        return False, False, "field mSelectedTab:Ljava/lang/Integer; not found in MainTabHostFragment"
+    if method_bounds(lines, GET_M_NOTICE_ID_SIG)[0] is None:
+        return False, False, "method getMNoticeId() not found in MainTabHostFragment"
+    if method_bounds(lines, GET_M_SURVEY_ID_SIG)[0] is None:
+        return False, False, "method getMSurveyId() not found in MainTabHostFragment"
+
+    start, end = method_bounds(lines, ".method protected init(Landroid/view/View;)V")
+    if start is None or end is None:
+        return False, False, "MainTabHostFragment.init(View) not found"
+
+    hits = [
+        (k, m.group(1))
+        for k in range(start + 1, end)
+        if (m := M_SELECTED_TAB_READ_RE.match(lines[k]))
+    ]
+    if len(hits) != 1:
+        return False, False, (
+            f"expected 1 mSelectedTab read in MainTabHostFragment.init, found {len(hits)}"
+        )
+    anchor, indent = hits[0]
+    clobbered = _first_param_clobber(lines, start, anchor, {"p0"})
+    if clobbered is not None:
+        return False, False, (
+            f"parameter {clobbered} before mSelectedTab read in MainTabHostFragment.init"
+        )
+    if check_only:
+        return True, False, "would inject PatchStartTab.apply in MainTabHostFragment.init [dry-run]"
+    lines[anchor:anchor] = [
+        f"{indent}{M_START_TAB}\n",
+        f"{indent}invoke-static/range {{p0 .. p0}}, {PKG_START_TAB}->"
+        f"apply(Landroidx/fragment/app/Fragment;)V\n",
+    ]
+    write_lines(path, lines)
+    return True, True, "injected PatchStartTab.apply in MainTabHostFragment.init"
+
+
 # ---- driver ----------------------------------------------------------------
 
 # (名前, 関数, 対象クラスの相対 smali パス)。
@@ -2054,6 +2115,7 @@ PATCHES = [
     ("notice-text", patch_notice_text, REL_NOTICE_DETAIL),
     ("pdf-share-notice", patch_pdf_share_notice, REL_PDF_DOWNLOAD),
     ("pdf-share-emergency", patch_pdf_share_emergency, REL_EMERGENCY_PDF),
+    ("start-tab", patch_start_tab, REL_TABHOST),
 ]
 
 
