@@ -2,8 +2,12 @@ package vn.com.bravesoft.androidapp.patch;
 
 import android.app.Activity;
 import android.content.Context;
+import android.os.SystemClock;
 import android.widget.Toast;
 
+import org.greenrobot.eventbus.EventBus;
+
+import vn.com.bravesoft.androidapp.event.PassUpdateEvent;
 import vn.com.bravesoft.androidapp.model.ForceUpdateDTO;
 
 /**
@@ -23,11 +27,17 @@ import vn.com.bravesoft.androidapp.model.ForceUpdateDTO;
  */
 public final class PatchForceUpdate {
 
+    /** タブ切替ごとの更新確認 (ForceUpdateEvent) を間引く最小間隔 (15 分)。 */
+    static final long THROTTLE_WINDOW_MS = 15L * 60L * 1000L;
+
     /** 現プロセス内で検知した強制要求先の公式バージョン文字列 (未検知時は null)。 */
     private static volatile String detectedVersion;
 
     /** 現プロセス内で控えめな Toast 通知を既に出したかどうか。 */
     private static volatile boolean toastShown;
+
+    /** 前回 v1/settings の更新確認を通した時刻 (elapsedRealtime, 0 は未確認)。 */
+    private static volatile long lastCheckElapsedMs;
 
     private PatchForceUpdate() {
     }
@@ -80,5 +90,36 @@ public final class PatchForceUpdate {
      */
     public static String getDetectedVersion() {
         return detectedVersion;
+    }
+
+    /**
+     * {@code MainActivity.onResume()} が {@code forceUpdate()} を呼ぶ直前に時刻を記録する。
+     * {@code onResume()} 自体は起動時の画面遷移イベントに必須なため間引かない。
+     */
+    public static void markChecked() {
+        lastCheckElapsedMs = SystemClock.elapsedRealtime();
+    }
+
+    /**
+     * {@code MainActivity.onForceUpdateEvent()}（下部タブ切替等）を間引くべきか判定する。
+     *
+     * @return {@code true} なら {@code forceUpdate()} 通信をスキップする。
+     */
+    public static boolean shouldThrottleEvent() {
+        long now = SystemClock.elapsedRealtime();
+        long last = lastCheckElapsedMs;
+        if (PatchPrefs.throttleTabUpdateCheck
+                && last > 0L
+                && now >= last
+                && (now - last) < THROTTLE_WINDOW_MS) {
+            // MealAppFragment の初回チュートリアルなど PassUpdateEvent 購読側の互換性を維持する。
+            try {
+                EventBus.getDefault().post(new PassUpdateEvent(true));
+            } catch (Throwable ignored) {
+            }
+            return true;
+        }
+        lastCheckElapsedMs = now;
+        return false;
     }
 }

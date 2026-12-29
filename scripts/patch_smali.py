@@ -45,6 +45,10 @@ Domico 非公式パッチ群の smali 適用スクリプト。
      PatchWebViewDark.wrap を呼び、CSS + 計算スタイル JS 注入でダーク化する。
   19. WebView 戻る操作(MainActivity$setUpBackPress$1.handleOnBackPressed):
      deniedBackPress 判定直後に PatchWebViewBack.handleBack を挿入する。
+  20. タブ切替時の更新確認間引き(MainActivity.onResume / onForceUpdateEvent):
+     onResume の forceUpdate 直前で時刻記録し、onForceUpdateEvent を 15 分間引く。
+  21. 画面操作の固定待機短縮(OvernightReportFragment / MealAppFragment):
+     Handler.postDelayed の遅延値を PatchDelay で短縮する。
 
 番号は本ファイル内の節番号("# ---- patch N")で、README / docs/patch-notes.md の
 見出し番号とは独立している(各文書は機能の並びで番号を振る)。
@@ -93,6 +97,12 @@ REL_SPLASH = os.path.join("vn", "com", "bravesoft", "androidapp", "ui", "SplashF
 REL_NOTICE_DETAIL = os.path.join("vn", "com", "bravesoft", "androidapp", "ui", "NoticeDetailFragment.smali")
 REL_WEBVIEW_FRAG = os.path.join("vn", "com", "bravesoft", "androidapp", "ui", "WebViewFragment.smali")
 REL_BACKPRESS = os.path.join("vn", "com", "bravesoft", "androidapp", "MainActivity$setUpBackPress$1.smali")
+REL_OVERNIGHT_SCROLL = os.path.join(
+    "vn", "com", "bravesoft", "androidapp", "ui", "OvernightReportFragment$iniRecyclerView$1$2.smali"
+)
+REL_MEAL_PAGE = os.path.join(
+    "vn", "com", "bravesoft", "androidapp", "ui", "MealAppFragment$callBackPageChange$1.smali"
+)
 
 # マーカー(冪等判定)
 M_TOAST = "# domico-patch: gated login-toast click-through"
@@ -115,6 +125,10 @@ M_OPENCHECKIN_INTENT = "# domico-patch: open check-in screen (new intent)"
 M_OPENCHECKIN_MENU = "# domico-patch: open check-in screen (menu response)"
 M_WEBVIEW_DARK = "# domico-patch: webview-dark-client"
 M_WEBVIEW_BACK = "# domico-patch: webview-back"
+M_FORCEUPDATE_MARK = "# domico-patch: mark force-update checked on resume"
+M_FORCEUPDATE_THROTTLE = "# domico-patch: throttle tab force-update event (gated)"
+M_DELAY_OVERNIGHT = "# domico-patch: shorten overnight infinite-scroll delay (gated)"
+M_DELAY_MEAL = "# domico-patch: shorten meal page-change delay (gated)"
 
 
 def log(m):
@@ -1564,6 +1578,199 @@ def patch_webview_back(base_dir, check_only):
     return True, True, f"hooked handleOnBackPressed for WebView back (scratch={res_reg})"
 
 
+# ---- patch 20: throttle ForceUpdateEvent on tab switches -------------------
+
+PKG_FORCEUPDATE = PATCH_PKG + "PatchForceUpdate;"
+FORCE_UPDATE_CALL_RE = re.compile(
+    r"^(\s*)invoke-virtual\s*\{[vp]\d+\},\s*"
+    r"Lvn/com/bravesoft/androidapp/modelview/AppModelView;->forceUpdate\(\)V\s*$"
+)
+CHECK_NOT_NULL_PARAM_RE = re.compile(
+    r"^(\s*)invoke-static\s*\{[vp]\d+,\s*[vp]\d+\},\s*"
+    r"Lkotlin/jvm/internal/Intrinsics;->checkNotNullParameter\("
+    r"Ljava/lang/Object;Ljava/lang/String;\)V\s*$"
+)
+
+
+def patch_forceupdate_throttle(base_dir, check_only):
+    _root, path = find_smali_dir(base_dir, REL_MAINACTIVITY)
+    if not path:
+        return False, False, "MainActivity.smali not found"
+    lines = read_lines(path)
+    joined = "".join(lines)
+    has_mark = M_FORCEUPDATE_MARK in joined
+    has_throttle = M_FORCEUPDATE_THROTTLE in joined
+    if has_mark and has_throttle:
+        return True, False, "already patched - skipped"
+    if has_mark != has_throttle:
+        return False, False, (
+            f"inconsistent throttle patch state (mark={has_mark}, throttle={has_throttle})"
+        )
+
+    # A: MainActivity.onResume() の forceUpdate() 直前で時刻記録
+    r_start, r_end = method_bounds(lines, ".method protected onResume()V")
+    if r_start is None or r_end is None:
+        return False, False, "MainActivity.onResume()V not found"
+    resume_hits = [
+        (k, m.group(1))
+        for k in range(r_start + 1, r_end)
+        if (m := FORCE_UPDATE_CALL_RE.match(lines[k]))
+    ]
+    if len(resume_hits) != 1:
+        return False, False, (
+            f"expected 1 AppModelView.forceUpdate() in onResume, found {len(resume_hits)}"
+        )
+
+    # B: MainActivity.onForceUpdateEvent() の checkNotNullParameter 直後で間引き判定
+    e_start, e_end = method_bounds(
+        lines,
+        ".method public final onForceUpdateEvent(Lvn/com/bravesoft/androidapp/event/ForceUpdateEvent;)V",
+    )
+    if e_start is None or e_end is None:
+        return False, False, "MainActivity.onForceUpdateEvent not found"
+    locals_count = _method_locals(lines, e_start)
+    if locals_count is None or locals_count < 1:
+        return False, False, "onForceUpdateEvent needs at least 1 local register"
+    if not any(FORCE_UPDATE_CALL_RE.match(lines[k]) for k in range(e_start + 1, e_end)):
+        return False, False, "AppModelView.forceUpdate() not found in onForceUpdateEvent"
+    null_hits = [
+        (k, m.group(1))
+        for k in range(e_start + 1, e_end)
+        if (m := CHECK_NOT_NULL_PARAM_RE.match(lines[k]))
+    ]
+    if len(null_hits) != 1:
+        return False, False, (
+            f"expected 1 checkNotNullParameter in onForceUpdateEvent, found {len(null_hits)}"
+        )
+
+    if check_only:
+        return True, False, "would throttle onForceUpdateEvent and mark onResume [dry-run]"
+
+    # 後ろの行から挿入してインデックスズレを防ぐ
+    r_idx, r_indent = resume_hits[0]
+    e_idx, e_indent = null_hits[0]
+    inserts = sorted(
+        [
+            (
+                r_idx,
+                [
+                    f"{r_indent}{M_FORCEUPDATE_MARK}\n",
+                    f"{r_indent}invoke-static {{}}, {PKG_FORCEUPDATE}->markChecked()V\n",
+                ],
+            ),
+            (
+                e_idx + 1,
+                [
+                    f"{e_indent}{M_FORCEUPDATE_THROTTLE}\n",
+                    f"{e_indent}invoke-static {{}}, {PKG_FORCEUPDATE}->shouldThrottleEvent()Z\n",
+                    f"{e_indent}move-result v0\n",
+                    f"{e_indent}if-eqz v0, :domico_fu_throttle_pass\n",
+                    f"{e_indent}return-void\n",
+                    f"{e_indent}:domico_fu_throttle_pass\n",
+                ],
+            ),
+        ],
+        key=lambda item: item[0],
+        reverse=True,
+    )
+    for pos, block in inserts:
+        lines[pos:pos] = block
+    write_lines(path, lines)
+    return True, True, "throttled onForceUpdateEvent and marked onResume"
+
+
+# ---- patch 21: shorten fixed postDelayed waits (Overnight / Meal) ----------
+
+PKG_DELAY = PATCH_PKG + "PatchDelay;"
+OVERNIGHT_SCROLL_METHOD_RE = re.compile(r"^\.method public onInfiniteScroll\(\)V\s*$")
+MEAL_PAGE_METHOD_RE = re.compile(
+    r"^\.method private static final onPageSelected\$lambda\$\d+\("
+    r"Lvn/com/bravesoft/androidapp/ui/MealAppFragment;I\)V\s*$"
+)
+
+
+def _patch_single_postdelayed(base_dir, rel, method_re, marker, hook_method, label, check_only):
+    _root, path = find_smali_dir(base_dir, rel)
+    if not path:
+        return False, False, f"{os.path.basename(rel)} not found"
+    lines = read_lines(path)
+    if marker in "".join(lines):
+        return True, False, "already patched - skipped"
+
+    methods = []
+    cur = None
+    for i, ln in enumerate(lines):
+        if ln.startswith(".method"):
+            cur = i if method_re.match(ln) else None
+        elif ln.startswith(".end method") and cur is not None:
+            methods.append((cur, i))
+            cur = None
+    if len(methods) != 1:
+        return False, False, f"expected 1 target method in {label}, found {len(methods)}"
+
+    m_start, m_end = methods[0]
+    locals_count = _method_locals(lines, m_start)
+    if locals_count is None:
+        return False, False, f"register declaration not found in {label}"
+
+    hits = []
+    for k in range(m_start + 1, m_end):
+        parsed = _parse_postdelayed(lines[k])
+        if parsed:
+            hits.append((k, *parsed))
+    if len(hits) != 1:
+        return False, False, f"expected 1 handler.postDelayed in {label}, found {len(hits)}"
+
+    k, indent, _runnable_reg, lo, hi, is_range = hits[0]
+    lo_abs = _abs_reg(lo, locals_count)
+    hi_abs = _abs_reg(hi, locals_count)
+    if lo_abs > MOVE_RESULT_WIDE_MAX_REG:
+        return False, False, (
+            f"delay register {lo}(v{lo_abs}) exceeds move-result-wide limit "
+            f"v{MOVE_RESULT_WIDE_MAX_REG} in {label}"
+        )
+    if not is_range and (lo_abs > INVOKE_STATIC_MAX_REG or hi_abs > INVOKE_STATIC_MAX_REG):
+        return False, False, (
+            f"delay register pair {lo}(v{lo_abs}), {hi}(v{hi_abs}) out of 4-bit range in {label}"
+        )
+
+    if check_only:
+        return True, False, f"would shorten postDelayed in {label} [dry-run]"
+    args = f"{{{lo} .. {hi}}}" if is_range else f"{{{lo}, {hi}}}"
+    op = "invoke-static/range" if is_range else "invoke-static"
+    lines[k:k] = [
+        f"{indent}{marker}\n",
+        f"{indent}{op} {args}, {PKG_DELAY}->{hook_method}(J)J\n",
+        f"{indent}move-result-wide {lo}\n",
+    ]
+    write_lines(path, lines)
+    return True, True, f"shortened postDelayed in {label} (delay={lo},{hi})"
+
+
+def patch_delay_overnight(base_dir, check_only):
+    return _patch_single_postdelayed(
+        base_dir,
+        REL_OVERNIGHT_SCROLL,
+        OVERNIGHT_SCROLL_METHOD_RE,
+        M_DELAY_OVERNIGHT,
+        "overnightScrollDelay",
+        "OvernightReportFragment.onInfiniteScroll",
+        check_only,
+    )
+
+
+def patch_delay_meal(base_dir, check_only):
+    return _patch_single_postdelayed(
+        base_dir,
+        REL_MEAL_PAGE,
+        MEAL_PAGE_METHOD_RE,
+        M_DELAY_MEAL,
+        "mealPageDelay",
+        "MealAppFragment.onPageSelected",
+        check_only,
+    )
+
+
 # ---- driver ----------------------------------------------------------------
 
 # (名前, 関数, 対象クラスの相対 smali パス)。
@@ -1592,6 +1799,9 @@ PATCHES = [
     ("webview-dark-notice", patch_webview_dark_notice, REL_NOTICE_DETAIL),
     ("webview-dark-frag", patch_webview_dark_frag, REL_WEBVIEW_FRAG),
     ("webview-back", patch_webview_back, REL_BACKPRESS),
+    ("force-update-throttle", patch_forceupdate_throttle, REL_MAINACTIVITY),
+    ("delay-overnight", patch_delay_overnight, REL_OVERNIGHT_SCROLL),
+    ("delay-meal", patch_delay_meal, REL_MEAL_PAGE),
 ]
 
 

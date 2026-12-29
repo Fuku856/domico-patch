@@ -86,6 +86,13 @@ adb shell am start -n jp.co.kyoritsu.domico/vn.com.bravesoft.androidapp.MainActi
 最前面の可視 Fragment 内の WebView のみを対象とし、背後に隠れた画面への誤作動を防ぐ。
 自動リダイレクトで同じ URL に押し戻されるページでは、1.5 秒以内にもう一度戻る操作をすると画面を閉じられる。
 
+### 12. タブ切替時の更新確認間引き
+公式は下部タブを切り替えるたびに `GET v1/settings` を送信する。
+既定 ON で、アプリ復帰・起動時の確認（`onResume`）は維持しつつ、タブ切替による確認だけを 15 分間隔に間引き無駄な通信を減らす。
+
+### 13. 画面操作の待機時間短縮
+外泊届一覧の下端スクロール読み込み（公式 1,000ms → 0ms）と食事画面の日付スワイプ後のカレンダー同期（公式 600ms → 100ms）に入る固定待機を短縮する（既定 ON）。
+
 詳細:
 - 調査メモ: [docs/findings.md](docs/findings.md)
 - 差分メモ: [docs/patch-notes.md](docs/patch-notes.md)

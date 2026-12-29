@@ -22,6 +22,10 @@ public final class PatchPrefs {
     static final String KEY_TELEMETRY = "telemetry_off";
     static final String KEY_FORCE_UPDATE = "force_update_skip";
     static final String KEY_SPLASH_NO_WAIT = "splash_no_wait";
+    /** タブ切替ごとの更新確認通信 (v1/settings) を間引くか。 */
+    static final String KEY_THROTTLE_UPDATE = "throttle_tab_update";
+    /** 外泊届一覧・食事画面の固定待機時間を短縮するか。 */
+    static final String KEY_UI_DELAY_SKIP = "ui_delay_skip";
     static final String KEY_OPEN_CHECKIN = "open_checkin_intent";
     static final String KEY_CHECKIN = "checkin_outoftime";
     static final String KEY_AUTO_CHECKIN = "checkin_autocheckin";
@@ -43,6 +47,10 @@ public final class PatchPrefs {
     public static volatile boolean forceUpdateSkip = true;
     /** 起動画面の固定待機 (公式 1000ms) を 0ms にするか。 */
     public static volatile boolean splashNoWait = true;
+    /** タブ切替ごとの更新確認通信 (v1/settings) を 15 分間隔に間引くか。 */
+    public static volatile boolean throttleTabUpdateCheck = true;
+    /** 外泊届一覧・食事画面の固定待機時間を短縮するか。 */
+    public static volatile boolean uiDelaySkip = true;
     /** Intent の extra でチェックイン画面・完了画面を開く要求を受け付けるか。既定はオフ。 */
     public static volatile boolean openCheckinEnabled;
     public static volatile boolean checkinEnabled;
@@ -88,6 +96,8 @@ public final class PatchPrefs {
         telemetryOff = sp.getBoolean(KEY_TELEMETRY, defaultOf(KEY_TELEMETRY));
         forceUpdateSkip = sp.getBoolean(KEY_FORCE_UPDATE, defaultOf(KEY_FORCE_UPDATE));
         splashNoWait = sp.getBoolean(KEY_SPLASH_NO_WAIT, defaultOf(KEY_SPLASH_NO_WAIT));
+        throttleTabUpdateCheck = sp.getBoolean(KEY_THROTTLE_UPDATE, defaultOf(KEY_THROTTLE_UPDATE));
+        uiDelaySkip = sp.getBoolean(KEY_UI_DELAY_SKIP, defaultOf(KEY_UI_DELAY_SKIP));
         openCheckinEnabled = sp.getBoolean(KEY_OPEN_CHECKIN, defaultOf(KEY_OPEN_CHECKIN));
         checkinEnabled = sp.getBoolean(KEY_CHECKIN, defaultOf(KEY_CHECKIN));
         autoCheckinEnabled = sp.getBoolean(KEY_AUTO_CHECKIN, defaultOf(KEY_AUTO_CHECKIN));

@@ -413,6 +413,23 @@ val intent = Intent()
   - 左上の「←」ボタン（`BaseFragment.showBackButton`）も `OnBackPressedDispatcher` を通るため同様に履歴を戻る。
   - 自動リダイレクトで同じ URL に押し戻されるページから抜けられるよう、直前の `goBack()` から 1.5 秒以内に同一 URL のままなら `false` を返して画面を閉じる。
 
+## 14. タブ切替時の更新確認間引き（既定 ON）
+- 対象: `MainActivity.smali`（`onResume` / `onForceUpdateEvent`）、`module/src/.../patch/PatchForceUpdate.java`（拡張）、
+  コンパイル用スタブ `module/stubs/.../event/PassUpdateEvent.java`。設定は `PatchPrefs.throttleTabUpdateCheck`（キー `throttle_tab_update`、既定 true）。
+- **注入箇所**:
+  - `MainActivity.onResume()` の `AppModelView.forceUpdate()` 直前に `PatchForceUpdate.markChecked()` を挿入。
+  - `MainActivity.onForceUpdateEvent(ForceUpdateEvent)` の `checkNotNullParameter` 直後に `shouldThrottleEvent()` ゲートを挿入し、`true` なら `return-void`。
+- **設計理由**: `MainActivity.onResume()` 自体は `SplashFragment` の遷移トリガー（`CheckUpdateEvent`）に必須なため絶対に止めない。
+  `ForceUpdateEvent` 側だけを 15 分（`THROTTLE_WINDOW_MS`）間引き、スキップ時も `PassUpdateEvent(true)` を投げて `MealAppFragment` 等の購読側互換性を保つ。
+
+## 15. 画面操作の固定待機短縮（既定 ON）
+- 対象: `ui/OvernightReportFragment$iniRecyclerView$1$2.smali`（`onInfiniteScroll`）・
+  `ui/MealAppFragment$callBackPageChange$1.smali`（`onPageSelected$lambda$*`）、
+  新規 `module/src/.../patch/PatchDelay.java`。設定は `PatchPrefs.uiDelaySkip`（キー `ui_delay_skip`、既定 true）。
+- **動作**: `Handler.postDelayed(Runnable, J)` の遅延 wide レジスタ対を `PatchDelay.overnightScrollDelay`（公式 1000ms → 0ms）
+  および `PatchDelay.mealPageDelay`（公式 600ms → 100ms、アニメーション競合回避の最小猶予）で置換。
+  `Math.min` により公式が短くしたときに逆に遅くならない。
+
 ## ビルド方式: dex 差し替え（apktool 全体リビルドは使わない）
 apktool で `resources.arsc` / `AndroidManifest.xml` を再エンコードすると、一部端末（Xiaomi/HyperOS 等）が `INSTALL_FAILED_USER_RESTRICTED: Invalid apk` で弾く。そこで **外科的 dex 差し替え** に変更した。
 
