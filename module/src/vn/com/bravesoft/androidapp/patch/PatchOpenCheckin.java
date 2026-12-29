@@ -17,20 +17,23 @@ import vn.com.bravesoft.androidapp.model.MenuForDayDTO;
 import vn.com.bravesoft.androidapp.ui.CheckInCompletedDialog;
 
 /**
- * Intent の extra で、公式のチェックイン画面や完了画面を直接開く。
+ * Intent の extra ({@code domico_patch_open}) で、公式のチェックイン画面・完了画面・下部各タブを直接開く。
  *
- * <p>別アプリが {@code MainActivity} を {@code domico_patch_open} 付きで起動すると、ホームが
- * 今日の献立をサーバーから取り直したときに画面を開く。値は 2 つ。
+ * <p>受け付ける値は 7 つ。
  * <ul>
  *   <li>{@code checkin_completed} (チェックインを API で送った後): サーバーが「予約あり・
  *       チェックイン済み」と返したときだけ完了画面 ({@code CheckInCompletedDialog}) を開く。</li>
  *   <li>{@code checkin}: 予約があれば、チェックイン済みなら完了画面、未チェックインなら
  *       ホームのチェックインボタンを押したのと同じ処理を呼ぶ。時間外は設定の
  *       「時間外チェックイン」がオンのときだけ。</li>
+ *   <li>{@code home} / {@code meal} / {@code message} / {@code overnight} / {@code menu}:
+ *       対応する下部タブを直接開く。</li>
  * </ul>
  *
- * <p>予約 ID も状態も Intent からは受け取らない。完了画面は食堂で係の人に見せる証明なので、
- * 呼び出し側の指定で未チェックインの画面を出せる形にはしない。どちらの値でも、Intent だけで
+ * <p>認可は「Domico Menu からチェックイン画面を開く」({@code open_checkin_intent}) がオンの場合、
+ * または {@link PatchShortcuts} が発行したインストール固有トークン一致かつショートカット設定が
+ * オンの場合のみ通す。予約 ID も状態も Intent からは受け取らない。完了画面は食堂で係の人に見せる
+ * 証明なので、呼び出し側の指定で未チェックインの画面を出せる形にはしない。どちらの値でも、Intent だけで
  * チェックインが送られることはない (送信にはユーザーの操作が要る)。
  */
 public final class PatchOpenCheckin {
@@ -54,6 +57,8 @@ public final class PatchOpenCheckin {
     private static long pendingUntil;
     /** 要求の値が {@code checkin} か。{@code pendingUntil} が 0 でない間だけ意味を持つ。 */
     private static boolean pendingWantsScreen;
+    /** 要求がランチャーショートカット由来か。実行時の設定再検証に使う。 */
+    private static boolean pendingFromShortcut;
 
     private PatchOpenCheckin() {
     }
@@ -67,20 +72,38 @@ public final class PatchOpenCheckin {
             if (savedInstanceState != null || !MAIN_ACTIVITY.equals(activity.getClass().getName())) {
                 return;
             }
-            if (!PatchPrefs.openCheckinEnabled) {
-                pendingUntil = 0L;
-                return;
-            }
             Intent intent = activity.getIntent();
-            if (!isRequest(intent)
-                    || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+            if (intent != null
+                    && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
                 pendingUntil = 0L;
+                pendingFromShortcut = false;
+                PatchStartTab.clearPending();
                 return;
             }
-            pendingWantsScreen = VALUE_CHECKIN.equals(intent.getStringExtra(EXTRA_OPEN));
+            boolean fromShortcut = PatchShortcuts.isValidShortcutIntent(activity, intent);
+            if (!(PatchPrefs.openCheckinEnabled || fromShortcut) || !isRequest(intent)) {
+                pendingUntil = 0L;
+                pendingFromShortcut = false;
+                PatchStartTab.clearPending();
+                return;
+            }
+            String value = intent.getStringExtra(EXTRA_OPEN);
             // 同じ Intent で二度開かないように消費する
             intent.removeExtra(EXTRA_OPEN);
+            intent.removeExtra(PatchShortcuts.EXTRA_SHORTCUT_TOKEN);
+            int tabIndex = PatchStartTab.tabIndexOf(value);
+            if (tabIndex >= 0) {
+                pendingUntil = 0L;
+                pendingFromShortcut = false;
+                PatchStartTab.requestTab(tabIndex);
+                Log.i(TAG, "open tab: requested (tab=" + tabIndex + ")");
+                return;
+            }
+            pendingWantsScreen = VALUE_CHECKIN.equals(value);
+            pendingFromShortcut = fromShortcut;
             pendingUntil = SystemClock.elapsedRealtime() + REQUEST_TTL_MS;
+            // 既定の起動タブが別タブでもチェックイン画面を確実に開けるようホームタブを強制選択する
+            PatchStartTab.requestTab(PatchStartTab.TAB_HOME);
             Log.i(TAG, "open check-in: requested (screen=" + pendingWantsScreen + ")");
         } catch (Throwable t) {
             Log.w(TAG, "open check-in: onActivityCreated failed", t);
@@ -94,7 +117,7 @@ public final class PatchOpenCheckin {
      */
     public static void onNewIntent(Activity activity, Intent intent) {
         try {
-            if (!PatchPrefs.openCheckinEnabled || !isRequest(intent)) {
+            if (!isAuthorized(activity, intent) || !isRequest(intent)) {
                 return;
             }
             Intent restart = new Intent(intent);
@@ -118,6 +141,7 @@ public final class PatchOpenCheckin {
             }
             if (SystemClock.elapsedRealtime() > pendingUntil) {
                 pendingUntil = 0L;
+                pendingFromShortcut = false;
                 return;
             }
             // 画面が使えない間は要求を残し、次の応答で開く
@@ -125,7 +149,9 @@ public final class PatchOpenCheckin {
                 return;
             }
             pendingUntil = 0L;
-            if (!PatchPrefs.openCheckinEnabled) {
+            boolean fromShortcut = pendingFromShortcut;
+            pendingFromShortcut = false;
+            if (!(PatchPrefs.openCheckinEnabled || (fromShortcut && PatchPrefs.shortcutsEnabled))) {
                 return;
             }
             Integer reservationId = dto.getReservationId();
@@ -204,11 +230,17 @@ public final class PatchOpenCheckin {
         Log.i(TAG, "open check-in: " + message);
     }
 
+    private static boolean isAuthorized(Context ctx, Intent intent) {
+        return PatchPrefs.openCheckinEnabled || PatchShortcuts.isValidShortcutIntent(ctx, intent);
+    }
+
     private static boolean isRequest(Intent intent) {
         if (intent == null) {
             return false;
         }
         String value = intent.getStringExtra(EXTRA_OPEN);
-        return VALUE_CHECKIN_COMPLETED.equals(value) || VALUE_CHECKIN.equals(value);
+        return VALUE_CHECKIN_COMPLETED.equals(value)
+                || VALUE_CHECKIN.equals(value)
+                || PatchStartTab.tabIndexOf(value) >= 0;
     }
 }

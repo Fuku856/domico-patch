@@ -84,6 +84,24 @@ public final class PatchSettingsDialog {
         return row;
     }
 
+    /** 起動時に最初に開くタブの 5 択行を追加する。 */
+    private static LinearLayout addStartTabRow(Context ctx, LinearLayout parent) {
+        TextView value = new TextView(ctx);
+        value.setTextColor(COLOR_BLACK_WOOD);
+        value.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.0f);
+        value.setPadding(dp(ctx, 8), 0, 0, 0);
+        PatchStartTabChoiceListener listener = new PatchStartTabChoiceListener(ctx, value);
+        listener.refreshLabel();
+
+        LinearLayout row = addRow(ctx, parent,
+                "起動時のタブ",
+                "アプリ起動時に最初に開く下部タブを選びます。（既定: ホーム）",
+                value);
+        row.setClickable(true);
+        row.setOnClickListener(listener);
+        return row;
+    }
+
     /** ヘッダーバーの背景色・文字色を現在の実効テーマカラーに合わせる。 */
     static void applyHeaderTheme(
             Context ctx, View header, TextView back, TextView title) {
@@ -324,9 +342,21 @@ public final class PatchSettingsDialog {
                 PatchPrefs.KEY_PDF_SHARE);
         addRow(ctx, content,
                 "Domico Menu からチェックイン画面を開く",
-                "Domico Menu から公式のチェックイン画面や完了画面を直接開けるようにします。"
+                "Domico Menu などからチェックイン画面・完了画面・各タブ"
+                        + "（home / meal / message / overnight / menu）を直接開けるようにします。"
                         + "時間外にチェックイン画面を開くには「時間外チェックイン」もオンにします。（既定オフ）",
                 PatchPrefs.KEY_OPEN_CHECKIN);
+        addStartTabRow(ctx, content);
+        LinearLayout shortcutsRow = addRow(ctx, content,
+                "アプリアイコン長押しショートカット",
+                "ホーム画面でアプリアイコンを長押しすると、チェックイン・食事予約・メッセージ・外泊届へ直接飛べるショートカットを表示します。",
+                PatchPrefs.KEY_SHORTCUTS);
+        View shortcutsToggle = switchOf(shortcutsRow);
+        if (shortcutsToggle instanceof CompoundButton) {
+            ((CompoundButton) shortcutsToggle).setOnCheckedChangeListener(
+                    new PatchSwitchListener(ctx, PatchPrefs.KEY_SHORTCUTS,
+                            () -> PatchShortcuts.sync(ctx)));
+        }
         final LinearLayout[] webViewDarkRowHolder = new LinearLayout[1];
         Runnable webViewDarkGate = new Runnable() {
             @Override

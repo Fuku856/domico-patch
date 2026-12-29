@@ -40,6 +40,12 @@ public final class PatchPrefs {
     static final String KEY_NOTICE_COPY = "notice_copy";
     /** PDF 閲覧画面の共有・外部アプリで開く・ダウンロード保存を有効にするか。 */
     static final String KEY_PDF_SHARE = "pdf_share";
+    /** 起動時に最初に表示する下部タブ (0=ホーム, 1=食事予約, 2=メッセージ, 3=外泊届, 4=メニュー)。 */
+    static final String KEY_START_TAB = "start_tab";
+    /** アプリアイコン長押し動的ショートカットを有効にするか。 */
+    static final String KEY_SHORTCUTS = "shortcuts_enabled";
+    /** 動的ショートカットのなりすまし防止用インストール固有トークン。 */
+    static final String KEY_SHORTCUT_TOKEN = "shortcut_token";
     /** カスタムテーマカラーの有効フラグ (boolean)。 */
     static final String KEY_THEME_CUSTOM_ENABLED = "theme_custom_enabled";
     /** カスタムテーマカラーの ARGB 値 (int, 0xFFRRGGBB)。 */
@@ -69,6 +75,10 @@ public final class PatchPrefs {
     public static volatile boolean noticeCopyEnabled = true;
     /** PDF 共有・外部アプリで開く・ダウンロード保存（既定オン）。 */
     public static volatile boolean pdfShareEnabled = true;
+    /** 起動時の既定タブ (0..4、既定 0=ホーム)。 */
+    public static volatile int startTab;
+    /** アプリアイコン長押しショートカット（既定オン）。 */
+    public static volatile boolean shortcutsEnabled = true;
     /** カスタムテーマカラーが有効か（既定オフ＝公式プリセットを使用）。 */
     public static volatile boolean customThemeEnabled;
     /** カスタムテーマカラー（不透明 ARGB、既定 #FFDD00）。プリセット復帰時も記憶保持する。 */
@@ -114,6 +124,9 @@ public final class PatchPrefs {
         webViewBackEnabled = sp.getBoolean(KEY_WEBVIEW_BACK, defaultOf(KEY_WEBVIEW_BACK));
         noticeCopyEnabled = sp.getBoolean(KEY_NOTICE_COPY, defaultOf(KEY_NOTICE_COPY));
         pdfShareEnabled = sp.getBoolean(KEY_PDF_SHARE, defaultOf(KEY_PDF_SHARE));
+        int tab = sp.getInt(KEY_START_TAB, 0);
+        startTab = (tab >= 0 && tab <= 4) ? tab : 0;
+        shortcutsEnabled = sp.getBoolean(KEY_SHORTCUTS, defaultOf(KEY_SHORTCUTS));
         customThemeEnabled = sp.getBoolean(KEY_THEME_CUSTOM_ENABLED, false);
         hasSavedCustomColor = sp.contains(KEY_THEME_CUSTOM_COLOR);
         customThemeColor = 0xFF000000 | sp.getInt(KEY_THEME_CUSTOM_COLOR, 0xFFFFDD00);
