@@ -102,6 +102,24 @@ public final class PatchSettingsDialog {
         return row;
     }
 
+    /** メッセージ画面の自動更新間隔の 4 択行を追加する。 */
+    private static LinearLayout addMessagePollRow(Context ctx, LinearLayout parent) {
+        TextView value = new TextView(ctx);
+        value.setTextColor(COLOR_BLACK_WOOD);
+        value.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.0f);
+        value.setPadding(dp(ctx, 8), 0, 0, 0);
+        PatchMessagePollChoiceListener listener = new PatchMessagePollChoiceListener(ctx, value);
+        listener.refreshLabel();
+
+        LinearLayout row = addRow(ctx, parent,
+                "メッセージ自動更新の間隔",
+                "メッセージ画面を開いている間の自動更新間隔を変更します。（既定: 標準 3 分、最小 15 秒）",
+                value);
+        row.setClickable(true);
+        row.setOnClickListener(listener);
+        return row;
+    }
+
     /** ヘッダーバーの背景色・文字色を現在の実効テーマカラーに合わせる。 */
     static void applyHeaderTheme(
             Context ctx, View header, TextView back, TextView title) {
@@ -340,6 +358,11 @@ public final class PatchSettingsDialog {
                 "PDF の共有・外部アプリで開く",
                 "PDF 閲覧画面の右上に「共有」ボタンを追加し、外部アプリで開く・共有・ダウンロード保存を行えます。",
                 PatchPrefs.KEY_PDF_SHARE);
+        addRow(ctx, content,
+                "メッセージ下書きの自動保存",
+                "メッセージ入力欄の書きかけ文章をアカウントごとに自動保存し、タブ切替やアプリ再起動後に復元します（送信時に自動削除）。",
+                PatchPrefs.KEY_MESSAGE_DRAFT);
+        addMessagePollRow(ctx, content);
         addRow(ctx, content,
                 "Domico Menu からチェックイン画面を開く",
                 "Domico Menu などからチェックイン画面・完了画面・各タブ"

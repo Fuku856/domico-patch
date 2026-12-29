@@ -484,6 +484,18 @@ val intent = Intent()
 - **アイコン生成**: スプリット依存や `StateListDrawable` 非対応を避けるため、`Canvas` で 108×108px ビットマップを描画し、API 26+ は `Icon.createWithAdaptiveBitmap`、API 25 は `Icon.createWithBitmap` で登録する。
 - **なりすまし防止**: 各 Intent へ `domico_patch_shortcut_token`（`shortcut_token`）を埋め込み、一致する場合のみ `open_checkin_intent` OFF でも受け付ける（`getOrCreateToken` は `synchronized`、献立応答時にも認可元の設定を再検証）。
 
+## 20. メッセージ下書き自動保存・ポーリング間隔調整
+- 対象: `ui/MessageDetailFragment.smali`（`initViews` / `fetchData` / `init`）、
+  新規 `module/src/.../patch/PatchMessageUx.java`・`PatchMessagePollChoiceListener.java`。
+  設定は `PatchPrefs.messageDraftEnabled`（キー `message_draft`、既定 true）および `PatchPrefs.messagePollSec`（キー `message_poll_sec`、0/60/30/15 秒、既定 0）。
+- **下書き自動保存（`message-draft`）**:
+  - `initViews()` の単一 `EditText.addTextChangedListener` 直後に `PatchMessageUx.installDraft(p0)` を `/range` 形式で挿入（`getUserCtrl()` の存在と `p0` 非破壊を検証）。
+  - 公式 `TextWatcher` 登録後に復元することで送信ボタンの有効状態も自動連動する。
+  - キーは `msg_draft_<userId>`（取得失敗時は `msg_draft_default`）。入力時は 300ms デバウンス＋`onViewDetachedFromWindow` フラッシュ（最大 10,000 文字）、空文字化（送信時の `Editable.clear()` 含む）は即座に削除する。
+- **ポーリング間隔調整（`message-poll`）**:
+  - `MessageDetailFragment` 全メソッドから `fetchDataMessage` フィールド由来の `Handler.postDelayed(Runnable, J)` を抽出（ちょうど 2 件: `fetchData()` / `init(View)`）。200ms の UI スクロール待機等は対象外。
+  - `PatchMessageUx.pollDelayMs(long)` が `0` 時は公式値そのまま、`15/30/60` 秒時は最小 15 秒を保証しつつ `Math.min(origMs, target)` を返す（`v16+` レジスタは自動で `/range` 化）。
+
 ## ビルド方式: dex 差し替え（apktool 全体リビルドは使わない）
 apktool で `resources.arsc` / `AndroidManifest.xml` を再エンコードすると、一部端末（Xiaomi/HyperOS 等）が `INSTALL_FAILED_USER_RESTRICTED: Invalid apk` で弾く。そこで **外科的 dex 差し替え** に変更した。
 

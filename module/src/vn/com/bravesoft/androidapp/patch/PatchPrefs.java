@@ -46,6 +46,10 @@ public final class PatchPrefs {
     static final String KEY_SHORTCUTS = "shortcuts_enabled";
     /** 動的ショートカットのなりすまし防止用インストール固有トークン。 */
     static final String KEY_SHORTCUT_TOKEN = "shortcut_token";
+    /** メッセージ入力欄の下書き自動保存・復元を有効にするか。 */
+    static final String KEY_MESSAGE_DRAFT = "message_draft";
+    /** メッセージ画面の自動更新間隔 (秒: 0=標準3分, 60, 30, 15)。 */
+    static final String KEY_MESSAGE_POLL_SEC = "message_poll_sec";
     /** カスタムテーマカラーの有効フラグ (boolean)。 */
     static final String KEY_THEME_CUSTOM_ENABLED = "theme_custom_enabled";
     /** カスタムテーマカラーの ARGB 値 (int, 0xFFRRGGBB)。 */
@@ -79,6 +83,10 @@ public final class PatchPrefs {
     public static volatile int startTab;
     /** アプリアイコン長押しショートカット（既定オン）。 */
     public static volatile boolean shortcutsEnabled = true;
+    /** メッセージ下書き自動保存（既定オン）。 */
+    public static volatile boolean messageDraftEnabled = true;
+    /** メッセージ自動更新間隔（秒。0=標準3分、15/30/60）。 */
+    public static volatile int messagePollSec;
     /** カスタムテーマカラーが有効か（既定オフ＝公式プリセットを使用）。 */
     public static volatile boolean customThemeEnabled;
     /** カスタムテーマカラー（不透明 ARGB、既定 #FFDD00）。プリセット復帰時も記憶保持する。 */
@@ -127,6 +135,9 @@ public final class PatchPrefs {
         int tab = sp.getInt(KEY_START_TAB, 0);
         startTab = (tab >= 0 && tab <= 4) ? tab : 0;
         shortcutsEnabled = sp.getBoolean(KEY_SHORTCUTS, defaultOf(KEY_SHORTCUTS));
+        messageDraftEnabled = sp.getBoolean(KEY_MESSAGE_DRAFT, defaultOf(KEY_MESSAGE_DRAFT));
+        int pollSec = sp.getInt(KEY_MESSAGE_POLL_SEC, 0);
+        messagePollSec = (pollSec == 15 || pollSec == 30 || pollSec == 60) ? pollSec : 0;
         customThemeEnabled = sp.getBoolean(KEY_THEME_CUSTOM_ENABLED, false);
         hasSavedCustomColor = sp.contains(KEY_THEME_CUSTOM_COLOR);
         customThemeColor = 0xFF000000 | sp.getInt(KEY_THEME_CUSTOM_COLOR, 0xFFFFDD00);
