@@ -18,10 +18,16 @@ public final class PatchDarkModeChoiceListener
 
     private final Context ctx;
     private final TextView valueView;
+    private final Runnable afterChange;
 
     PatchDarkModeChoiceListener(Context ctx, TextView valueView) {
+        this(ctx, valueView, null);
+    }
+
+    PatchDarkModeChoiceListener(Context ctx, TextView valueView, Runnable afterChange) {
         this.ctx = ctx;
         this.valueView = valueView;
+        this.afterChange = afterChange;
     }
 
     static int currentMode(Context ctx) {
@@ -48,6 +54,9 @@ public final class PatchDarkModeChoiceListener
             PatchPrefs.setInt(ctx, PatchPrefs.KEY_DARK_MODE, which);
             refreshLabel();
             PatchDarkMode.onModeChanged();
+            if (afterChange != null) {
+                afterChange.run();
+            }
         }
         dialog.dismiss();
     }

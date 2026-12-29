@@ -42,7 +42,7 @@ public final class PatchSettingsDialog {
     }
 
     /** {@link #addRow} が組んだ行から、そのスイッチを取り出す。 */
-    private static View switchOf(LinearLayout row) {
+    static View switchOf(LinearLayout row) {
         return row.getChildAt(1);
     }
 
@@ -64,18 +64,20 @@ public final class PatchSettingsDialog {
      * 3択などの選択行を追加する。右側に現在値を出し、行タップで選択ダイアログを開く。
      * 見た目 (余白・文字・区切り線) はスイッチ行と同じ。
      */
-    private static LinearLayout addDarkModeRow(Context ctx, LinearLayout parent) {
+    private static LinearLayout addDarkModeRow(
+            Context ctx, LinearLayout parent, Runnable afterChange) {
         TextView value = new TextView(ctx);
         value.setTextColor(COLOR_BLACK_WOOD);
         value.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.0f);
         value.setPadding(dp(ctx, 8), 0, 0, 0);
-        PatchDarkModeChoiceListener listener = new PatchDarkModeChoiceListener(ctx, value);
+        PatchDarkModeChoiceListener listener =
+                new PatchDarkModeChoiceListener(ctx, value, afterChange);
         listener.refreshLabel();
 
         LinearLayout row = addRow(ctx, parent,
                 "ダークモード",
                 "アプリの画面を自動で暗い配色にします。Android 10 以上。"
-                        + "一部の画像やお知らせ本文は暗くならないことがあります。（既定オフ）",
+                        + "一部の画像は暗くならないことがあります。（既定オフ）",
                 value);
         row.setClickable(true);
         row.setOnClickListener(listener);
@@ -300,11 +302,44 @@ public final class PatchSettingsDialog {
                 "起動画面で更新確認後に入る固定 1 秒の待機を省き、起動を速くします。（通信待ちは短縮されません）",
                 PatchPrefs.KEY_SPLASH_NO_WAIT);
         addRow(ctx, content,
+                "WebView の戻る操作",
+                "アプリ内ブラウザやお知らせ WebView でページ遷移したあと、戻る操作で前のページへ戻れます"
+                        + "（リダイレクト等で戻れない場合はもう一度押すと画面を閉じます）。",
+                PatchPrefs.KEY_WEBVIEW_BACK);
+        addRow(ctx, content,
                 "Domico Menu からチェックイン画面を開く",
                 "Domico Menu から公式のチェックイン画面や完了画面を直接開けるようにします。"
                         + "時間外にチェックイン画面を開くには「時間外チェックイン」もオンにします。（既定オフ）",
                 PatchPrefs.KEY_OPEN_CHECKIN);
-        addDarkModeRow(ctx, content);
+        final LinearLayout[] webViewDarkRowHolder = new LinearLayout[1];
+        Runnable webViewDarkGate = new Runnable() {
+            @Override
+            public void run() {
+                LinearLayout target = webViewDarkRowHolder[0];
+                if (target == null) {
+                    return;
+                }
+                boolean enabled = PatchPrefs.darkMode != PatchDarkMode.MODE_OFF;
+                target.setAlpha(enabled ? 1.0f : 0.5f);
+                View toggle = switchOf(target);
+                if (toggle != null) {
+                    toggle.setEnabled(enabled);
+                }
+            }
+        };
+        addDarkModeRow(ctx, content, webViewDarkGate);
+        LinearLayout webViewDarkRow = addRow(ctx, content,
+                "WebView のダークモード",
+                "お知らせ詳細などの HTML ページにもダーク配色を適用します。（ダークモード有効時）",
+                PatchPrefs.KEY_WEBVIEW_DARK);
+        webViewDarkRowHolder[0] = webViewDarkRow;
+        View webViewDarkToggle = switchOf(webViewDarkRow);
+        if (webViewDarkToggle instanceof CompoundButton) {
+            ((CompoundButton) webViewDarkToggle).setOnCheckedChangeListener(
+                    new PatchSwitchListener(ctx, PatchPrefs.KEY_WEBVIEW_DARK,
+                            PatchWebViewDark::reapplyAll));
+        }
+        webViewDarkGate.run();
         addThemeColorRow(ctx, content, header, back, title);
         LinearLayout checkinRow = addRow(ctx, content,
                 "時間外チェックイン",

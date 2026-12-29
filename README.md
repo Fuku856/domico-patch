@@ -40,7 +40,8 @@ OK で公式の `CheckInDialog` を開く（和食/洋食の正しい表示と�
 ### 6. ダークモード（既定オフ）
 設定画面で「オフ / 端末設定に従う / 常にダーク」から選ぶ。公式はライトテーマ固定でリソースも変えられないため、
 Android 10+ の **Force Dark**（OS の自動ダーク）を各ウィンドウへ実行時に掛ける。再起動なしで即時反映。
-隠し API を使うため LSPosed の HiddenApiBypass（Apache-2.0）を同梱。WebView の中身（お知らせ本文など）は暗くならない。
+隠し API を使うため LSPosed の HiddenApiBypass（Apache-2.0）を同梱。
+お知らせ詳細などの WebView にも「WebView のダークモード」（既定オン、ダークモード有効時）で CSS 注入によるダーク配色を適用できる（画像・動画・SVG 等は反転しない）。
 
 ### 7. 強制アップデート スキップ
 再署名版は公式と署名が異なるため Google Play から直接更新できない。公式サーバー（`GET v1/settings`）が
@@ -78,6 +79,12 @@ adb shell am start -n jp.co.kyoritsu.domico/vn.com.bravesoft.androidapp.MainActi
 ```powershell
 adb shell am start -n jp.co.kyoritsu.domico/vn.com.bravesoft.androidapp.MainActivity -f 0x10008000 --es domico_patch_open checkin
 ```
+
+### 11. WebView の戻る操作
+アプリ内ブラウザ（`WebViewFragment`）やお知らせ詳細の HTML 表示（`NoticeDetailFragment`）でページ内遷移をしたあと、
+端末の戻る操作または画面左上の「←」ボタンで前のページへ戻れるようにする（既定 ON）。
+最前面の可視 Fragment 内の WebView のみを対象とし、背後に隠れた画面への誤作動を防ぐ。
+自動リダイレクトで同じ URL に押し戻されるページでは、1.5 秒以内にもう一度戻る操作をすると画面を閉じられる。
 
 詳細:
 - 調査メモ: [docs/findings.md](docs/findings.md)

@@ -31,4 +31,12 @@ public class Fragment {
     public final boolean isVisible() {
         return false;
     }
+
+    public final boolean isResumed() {
+        return false;
+    }
+
+    public android.view.View getView() {
+        return null;
+    }
 }
