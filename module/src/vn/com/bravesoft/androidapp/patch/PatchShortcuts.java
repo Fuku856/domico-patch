@@ -13,7 +13,9 @@ import android.graphics.RectF;
 import android.graphics.drawable.Icon;
 import android.os.Build;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -26,7 +28,11 @@ import java.util.UUID;
 public final class PatchShortcuts {
 
     static final String EXTRA_SHORTCUT_TOKEN = "domico_patch_shortcut_token";
+    static final List<String> SHORTCUT_IDS = Arrays.asList(
+            "sc_checkin", "sc_meal", "sc_message", "sc_overnight");
 
+    private static final int SCHEMA_VERSION = 1;
+    private static final String KEY_SHORTCUT_VER = "shortcut_schema_ver";
     private static final String MAIN_ACTIVITY = "vn.com.bravesoft.androidapp.MainActivity";
     private static final int ICON_SIZE_PX = 108;
 
@@ -37,7 +43,7 @@ public final class PatchShortcuts {
 
     private PatchShortcuts() {}
 
-    static String getOrCreateToken(Context ctx) {
+    static synchronized String getOrCreateToken(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences(PatchPrefs.FILE, 0);
         String token = sp.getString(PatchPrefs.KEY_SHORTCUT_TOKEN, null);
         if (token == null || token.isEmpty()) {
@@ -60,34 +66,82 @@ public final class PatchShortcuts {
         return expected != null && !expected.isEmpty() && expected.equals(supplied);
     }
 
-    /** 現在の設定に合わせて動的ショートカットを登録または削除する。 */
+    /** 現在の設定に合わせて動的ショートカットをバックグラウンドで同期する。 */
     public static void sync(Context ctx) {
         if (ctx == null || Build.VERSION.SDK_INT < 25) {
             return;
         }
+        final Context appCtx = ctx.getApplicationContext();
+        if (appCtx == null) {
+            return;
+        }
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                syncInternal(appCtx);
+            }
+        }, "domico-shortcuts");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    static synchronized void syncInternal(Context appCtx) {
         try {
-            ShortcutManager sm = ctx.getSystemService(ShortcutManager.class);
-            if (sm == null || sm.isRateLimitingActive()) {
+            ShortcutManager sm = appCtx.getSystemService(ShortcutManager.class);
+            if (sm == null) {
                 return;
             }
+            SharedPreferences sp = appCtx.getSharedPreferences(PatchPrefs.FILE, 0);
             if (!PatchPrefs.shortcutsEnabled) {
+                // レート制限中でも削除・無効化は制限対象外のため先に実行する。
                 sm.removeAllDynamicShortcuts();
+                sm.disableShortcuts(SHORTCUT_IDS, "パッチ設定でショートカットが無効になっています");
+                sp.edit().remove(KEY_SHORTCUT_VER).apply();
                 return;
             }
-            String token = getOrCreateToken(ctx);
+            String token = getOrCreateToken(appCtx);
+            if (isAlreadySynced(sp, sm, token)) {
+                return;
+            }
+            if (sm.isRateLimitingActive()) {
+                return;
+            }
+            sm.enableShortcuts(SHORTCUT_IDS);
             List<ShortcutInfo> shortcuts = Arrays.asList(
-                    buildShortcut(ctx, token, "sc_checkin", "チェックイン", "食堂チェックイン",
+                    buildShortcut(appCtx, token, "sc_checkin", "チェックイン", "食堂チェックイン",
                             "checkin", 0xFF2E7D32, KIND_CHECKIN, 0),
-                    buildShortcut(ctx, token, "sc_meal", "食事予約", "食事予約を開く",
+                    buildShortcut(appCtx, token, "sc_meal", "食事予約", "食事予約を開く",
                             "meal", 0xFFEF6C00, KIND_MEAL, 1),
-                    buildShortcut(ctx, token, "sc_message", "メッセージ", "メッセージを開く",
+                    buildShortcut(appCtx, token, "sc_message", "メッセージ", "メッセージを開く",
                             "message", 0xFF1565C0, KIND_MESSAGE, 2),
-                    buildShortcut(ctx, token, "sc_overnight", "外泊届", "外泊届を開く",
+                    buildShortcut(appCtx, token, "sc_overnight", "外泊届", "外泊届を開く",
                             "overnight", 0xFF6A1B9A, KIND_OVERNIGHT, 3));
             sm.setDynamicShortcuts(shortcuts);
+            sp.edit().putInt(KEY_SHORTCUT_VER, SCHEMA_VERSION).apply();
         } catch (Throwable ignored) {
             // 起動・設定操作を壊さない。
         }
+    }
+
+    static boolean isAlreadySynced(SharedPreferences sp, ShortcutManager sm, String token) {
+        if (sp.getInt(KEY_SHORTCUT_VER, 0) != SCHEMA_VERSION) {
+            return false;
+        }
+        List<ShortcutInfo> current = sm.getDynamicShortcuts();
+        if (current == null || current.size() != SHORTCUT_IDS.size()) {
+            return false;
+        }
+        Set<String> expectedIds = new HashSet<>(SHORTCUT_IDS);
+        for (ShortcutInfo info : current) {
+            if (info == null || !expectedIds.remove(info.getId()) || !info.isEnabled()) {
+                return false;
+            }
+            Intent intent = info.getIntent();
+            if (intent == null || !token.equals(intent.getStringExtra(EXTRA_SHORTCUT_TOKEN))) {
+                return false;
+            }
+        }
+        return expectedIds.isEmpty();
     }
 
     private static ShortcutInfo buildShortcut(

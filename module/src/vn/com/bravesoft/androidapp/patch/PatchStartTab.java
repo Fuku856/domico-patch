@@ -115,13 +115,10 @@ public final class PatchStartTab {
         }
     }
 
-    private static Object invokeNoArg(Class<?> cls, Object target, String methodName) {
-        try {
-            Method m = cls.getDeclaredMethod(methodName);
-            m.setAccessible(true);
-            return m.invoke(target);
-        } catch (Throwable ignored) {
-            return null;
-        }
+    private static Object invokeNoArg(Class<?> cls, Object target, String methodName)
+            throws Exception {
+        Method m = cls.getDeclaredMethod(methodName);
+        m.setAccessible(true);
+        return m.invoke(target);
     }
 }

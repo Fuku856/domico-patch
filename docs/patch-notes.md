@@ -477,10 +477,12 @@ val intent = Intent()
 ## 19. アプリアイコン長押しショートカット（既定 ON、Android 7.1+）
 - 対象: 新規 `module/src/.../patch/PatchShortcuts.java`、`PatchInit.java`、`PatchSettingsDialog.java`。
   設定は `PatchPrefs.shortcutsEnabled`（キー `shortcuts_enabled`、既定 true）およびインストール固有ランダムトークン `shortcut_token`（UUID）。
-- **動作**: `PatchInit.onAppCreate` と設定トグル変更時に `ShortcutManager.setDynamicShortcuts` で
-  「チェックイン（`checkin`）」「食事予約（`meal`）」「メッセージ（`message`）」「外泊届（`overnight`）」の 4 件を同期する（OFF 時は `removeAllDynamicShortcuts()`）。
+- **動作**: `PatchInit.onAppCreate` と設定トグル変更時にデーモンスレッドで `ShortcutManager` を同期し、
+  「チェックイン（`checkin`）」「食事予約（`meal`）」「メッセージ（`message`）」「外泊届（`overnight`）」の 4 件を登録する（`getApplicationContext()` のみ保持）。
+  スキーマ版とトークンが既存の動的ショートカット 4 件と一致していれば登録をスキップして起動負荷と背景レート制限消費を抑える。
+  OFF 時は `isRateLimitingActive()` より前に `removeAllDynamicShortcuts()` と `disableShortcuts()` を実行し、ピン留め済みショートカットも無効化する。
 - **アイコン生成**: スプリット依存や `StateListDrawable` 非対応を避けるため、`Canvas` で 108×108px ビットマップを描画し、API 26+ は `Icon.createWithAdaptiveBitmap`、API 25 は `Icon.createWithBitmap` で登録する。
-- **なりすまし防止**: 各 Intent へ `domico_patch_shortcut_token`（`shortcut_token`）を埋め込み、一致する場合のみ `open_checkin_intent` OFF でも受け付ける。
+- **なりすまし防止**: 各 Intent へ `domico_patch_shortcut_token`（`shortcut_token`）を埋め込み、一致する場合のみ `open_checkin_intent` OFF でも受け付ける（`getOrCreateToken` は `synchronized`、献立応答時にも認可元の設定を再検証）。
 
 ## ビルド方式: dex 差し替え（apktool 全体リビルドは使わない）
 apktool で `resources.arsc` / `AndroidManifest.xml` を再エンコードすると、一部端末（Xiaomi/HyperOS 等）が `INSTALL_FAILED_USER_RESTRICTED: Invalid apk` で弾く。そこで **外科的 dex 差し替え** に変更した。
