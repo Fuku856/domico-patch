@@ -28,6 +28,10 @@ public final class PatchPrefs {
     static final String KEY_PUSH_DEBUG = "push_debug_log";
     /** ダークモードの3択 (int)。値は {@link PatchDarkMode} の MODE_* 。 */
     static final String KEY_DARK_MODE = "dark_mode";
+    /** ダークモード中に WebView（お知らせ本文・アプリ内ブラウザ）へダーク CSS を適用するか。 */
+    static final String KEY_WEBVIEW_DARK = "webview_dark";
+    /** WebView 内でページ履歴があるとき、戻る操作で前のページへ戻るか。 */
+    static final String KEY_WEBVIEW_BACK = "webview_back";
     /** カスタムテーマカラーの有効フラグ (boolean)。 */
     static final String KEY_THEME_CUSTOM_ENABLED = "theme_custom_enabled";
     /** カスタムテーマカラーの ARGB 値 (int, 0xFFRRGGBB)。 */
@@ -45,6 +49,10 @@ public final class PatchPrefs {
     public static volatile boolean autoCheckinEnabled;
     /** 0=オフ / 1=端末設定に従う / 2=常にダーク。既定はオフ。 */
     public static volatile int darkMode;
+    /** ダークモード有効時に WebView へダーク CSS を適用するか（既定オン）。 */
+    public static volatile boolean webViewDarkEnabled = true;
+    /** WebView の戻る履歴ナビゲーション（既定オン）。 */
+    public static volatile boolean webViewBackEnabled = true;
     /** カスタムテーマカラーが有効か（既定オフ＝公式プリセットを使用）。 */
     public static volatile boolean customThemeEnabled;
     /** カスタムテーマカラー（不透明 ARGB、既定 #FFDD00）。プリセット復帰時も記憶保持する。 */
@@ -84,6 +92,8 @@ public final class PatchPrefs {
         checkinEnabled = sp.getBoolean(KEY_CHECKIN, defaultOf(KEY_CHECKIN));
         autoCheckinEnabled = sp.getBoolean(KEY_AUTO_CHECKIN, defaultOf(KEY_AUTO_CHECKIN));
         darkMode = sp.getInt(KEY_DARK_MODE, 0);
+        webViewDarkEnabled = sp.getBoolean(KEY_WEBVIEW_DARK, defaultOf(KEY_WEBVIEW_DARK));
+        webViewBackEnabled = sp.getBoolean(KEY_WEBVIEW_BACK, defaultOf(KEY_WEBVIEW_BACK));
         customThemeEnabled = sp.getBoolean(KEY_THEME_CUSTOM_ENABLED, false);
         hasSavedCustomColor = sp.contains(KEY_THEME_CUSTOM_COLOR);
         customThemeColor = 0xFF000000 | sp.getInt(KEY_THEME_CUSTOM_COLOR, 0xFFFFDD00);

@@ -85,6 +85,9 @@ REL_THEMEUTILS = os.path.join("vn", "com", "bravesoft", "androidapp", "utils", "
 REL_CHANGECOLORDIALOG = os.path.join("vn", "com", "bravesoft", "androidapp", "ui", "ChangeColorDialog.smali")
 REL_NOTICE = os.path.join("vn", "com", "bravesoft", "androidapp", "ui", "NoticeFragment.smali")
 REL_SPLASH = os.path.join("vn", "com", "bravesoft", "androidapp", "ui", "SplashFragment.smali")
+REL_NOTICE_DETAIL = os.path.join("vn", "com", "bravesoft", "androidapp", "ui", "NoticeDetailFragment.smali")
+REL_WEBVIEW_FRAG = os.path.join("vn", "com", "bravesoft", "androidapp", "ui", "WebViewFragment.smali")
+REL_BACKPRESS = os.path.join("vn", "com", "bravesoft", "androidapp", "MainActivity$setUpBackPress$1.smali")
 
 # マーカー(冪等判定)
 M_TOAST = "# domico-patch: gated login-toast click-through"
@@ -105,6 +108,8 @@ M_THEMENOTICE = "# domico-patch: custom theme color on notice tabs"
 M_SPLASH = "# domico-patch: splash fixed-wait skip (gated)"
 M_OPENCHECKIN_INTENT = "# domico-patch: open check-in screen (new intent)"
 M_OPENCHECKIN_MENU = "# domico-patch: open check-in screen (menu response)"
+M_WEBVIEW_DARK = "# domico-patch: webview-dark-client"
+M_WEBVIEW_BACK = "# domico-patch: webview-back"
 
 
 def log(m):
@@ -1369,6 +1374,158 @@ def patch_opencheckin_menu(base_dir, check_only):
     return True, True, "hooked the menu-for-day observer"
 
 
+# ---- patch 18: WebView dark mode (NoticeDetail / WebViewFragment) ----------
+
+PKG_WEBVIEW_DARK = PATCH_PKG + "PatchWebViewDark;"
+SET_WEBVIEW_CLIENT_RE = re.compile(
+    r"^(\s*)invoke-virtual\s*\{([vp]\d+),\s*([vp]\d+)\},\s*"
+    r"Landroid/webkit/WebView;->setWebViewClient\(Landroid/webkit/WebViewClient;\)V\s*$"
+)
+INVOKE_STATIC_MAX_REG = 15
+
+
+def _patch_webview_dark(base_dir, rel, method_sig, label, check_only):
+    _root, path = find_smali_dir(base_dir, rel)
+    if not path:
+        return False, False, f"{os.path.basename(rel)} not found"
+    lines = read_lines(path)
+    if M_WEBVIEW_DARK in "".join(lines):
+        return True, False, "already patched - skipped"
+    start, end = method_bounds(lines, method_sig)
+    if start is None or end is None:
+        return False, False, f"{label} method not found"
+    locals_count = _method_locals(lines, start)
+    if locals_count is None:
+        return False, False, f"{label} register declaration not found"
+
+    hits = []
+    for k in range(start + 1, end):
+        m = SET_WEBVIEW_CLIENT_RE.match(lines[k])
+        if m:
+            hits.append((k, m.group(1), m.group(2), m.group(3)))
+    if len(hits) != 1:
+        return False, False, (
+            f"expected 1 setWebViewClient call in {label}, found {len(hits)}"
+        )
+    k, indent, wv_reg, client_reg = hits[0]
+    wv_abs = _abs_reg(wv_reg, locals_count)
+    client_abs = _abs_reg(client_reg, locals_count)
+    if wv_abs > INVOKE_STATIC_MAX_REG or client_abs > INVOKE_STATIC_MAX_REG:
+        return False, False, (
+            f"setWebViewClient register out of 4-bit range in {label}: "
+            f"{wv_reg}(v{wv_abs}), {client_reg}(v{client_abs})"
+        )
+    if check_only:
+        return True, False, f"would wrap setWebViewClient in {label} [dry-run]"
+    lines[k:k] = [
+        f"{indent}{M_WEBVIEW_DARK}\n",
+        f"{indent}invoke-static {{{wv_reg}, {client_reg}}}, {PKG_WEBVIEW_DARK}->"
+        f"wrap(Landroid/webkit/WebView;Landroid/webkit/WebViewClient;)Landroid/webkit/WebViewClient;\n",
+        f"{indent}move-result-object {client_reg}\n",
+    ]
+    write_lines(path, lines)
+    return True, True, f"wrapped setWebViewClient in {label}"
+
+
+def patch_webview_dark_notice(base_dir, check_only):
+    return _patch_webview_dark(
+        base_dir,
+        REL_NOTICE_DETAIL,
+        ".method private final displayWebViewContent(Lvn/com/bravesoft/androidapp/model/NoticeDTO;)V",
+        "NoticeDetailFragment.displayWebViewContent",
+        check_only,
+    )
+
+
+def patch_webview_dark_frag(base_dir, check_only):
+    return _patch_webview_dark(
+        base_dir,
+        REL_WEBVIEW_FRAG,
+        ".method private final setupWebView()V",
+        "WebViewFragment.setupWebView",
+        check_only,
+    )
+
+
+# ---- patch 19: WebView back navigation (MainActivity$setUpBackPress$1) -----
+
+PKG_WEBVIEW_BACK = PATCH_PKG + "PatchWebViewBack;"
+DENIED_BACK_CALL_RE = re.compile(
+    r"^\s*invoke-static\s*\{[vp]\d+\},\s*"
+    r"Lvn/com/bravesoft/androidapp/MainActivity;->access\$deniedBackPress\("
+    r"Lvn/com/bravesoft/androidapp/MainActivity;\)Z\s*$"
+)
+MOVE_RESULT_RE = re.compile(r"^\s*move-result\s+([vp]\d+)\s*$")
+IF_EQZ_RE = re.compile(r"^(\s*)if-eqz\s+([vp]\d+),\s*(:[A-Za-z0-9_]+)\s*$")
+
+
+def patch_webview_back(base_dir, check_only):
+    _root, path = find_smali_dir(base_dir, REL_BACKPRESS)
+    if not path:
+        return False, False, "MainActivity$setUpBackPress$1.smali not found"
+    lines = read_lines(path)
+    if M_WEBVIEW_BACK in "".join(lines):
+        return True, False, "already patched - skipped"
+    start, end = method_bounds(lines, ".method public handleOnBackPressed()V")
+    if start is None or end is None:
+        return False, False, "handleOnBackPressed()V not found"
+    locals_count = _method_locals(lines, start)
+    if locals_count is None or locals_count < 1:
+        return False, False, "handleOnBackPressed()V needs at least 1 local register"
+
+    denied_idx = None
+    for k in range(start + 1, end):
+        if DENIED_BACK_CALL_RE.match(lines[k]):
+            denied_idx = k
+            break
+    if denied_idx is None:
+        return False, False, "anchor access$deniedBackPress not found"
+
+    # move-result -> if-eqz <reg>, :<continue_label> を辿る
+    res_reg = None
+    cont_label = None
+    for k in range(denied_idx + 1, end):
+        s = lines[k].strip()
+        if not s or s.startswith("."):
+            continue
+        if res_reg is None:
+            m = MOVE_RESULT_RE.match(lines[k])
+            if not m:
+                return False, False, "move-result after access$deniedBackPress not found"
+            res_reg = m.group(1)
+            continue
+        m = IF_EQZ_RE.match(lines[k])
+        if not m or m.group(2) != res_reg:
+            return False, False, "if-eqz branch after access$deniedBackPress not found"
+        cont_label = m.group(3)
+        branch_idx = k
+        break
+    if cont_label is None:
+        return False, False, "continuation label after access$deniedBackPress not found"
+
+    label_hits = [k for k in range(branch_idx + 1, end) if lines[k].strip() == cont_label]
+    if len(label_hits) != 1:
+        return False, False, f"expected 1 label {cont_label}, found {len(label_hits)}"
+    insert_at = label_hits[0] + 1
+    indent = "    "
+    if check_only:
+        return True, False, "would hook handleOnBackPressed for WebView back [dry-run]"
+    lines[insert_at:insert_at] = [
+        f"{indent}{M_WEBVIEW_BACK}\n",
+        f"{indent}iget-object v0, p0, "
+        f"Lvn/com/bravesoft/androidapp/MainActivity$setUpBackPress$1;->this$0:"
+        f"Lvn/com/bravesoft/androidapp/MainActivity;\n",
+        f"{indent}invoke-static {{v0}}, {PKG_WEBVIEW_BACK}->"
+        f"handleBack(Landroid/app/Activity;)Z\n",
+        f"{indent}move-result v0\n",
+        f"{indent}if-eqz v0, :domico_wv_back_skip\n",
+        f"{indent}return-void\n",
+        f"{indent}:domico_wv_back_skip\n",
+    ]
+    write_lines(path, lines)
+    return True, True, "hooked handleOnBackPressed for WebView back"
+
+
 # ---- driver ----------------------------------------------------------------
 
 # (名前, 関数, 対象クラスの相対 smali パス)。
@@ -1394,6 +1551,9 @@ PATCHES = [
     ("splash", patch_splash, REL_SPLASH),
     ("open-checkin-intent", patch_opencheckin_intent, REL_MAINACTIVITY),
     ("open-checkin-menu", patch_opencheckin_menu, REL_HOME),
+    ("webview-dark-notice", patch_webview_dark_notice, REL_NOTICE_DETAIL),
+    ("webview-dark-frag", patch_webview_dark_frag, REL_WEBVIEW_FRAG),
+    ("webview-back", patch_webview_back, REL_BACKPRESS),
 ]
 
 

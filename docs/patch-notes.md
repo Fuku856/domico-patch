@@ -233,9 +233,9 @@
   アプリが後から黒アイコン指定をし直すので、これも毎フレーム確認して外す。
 - **クラッシュガード**: 回避処理の準備中は `dark_mode_guard=true` を同期保存し、終わったら false に戻す。
   準備中にプロセスが落ちて true が残っていたら、次回起動時にモードをオフへ戻して起動ループを防ぐ。
-- **既知の制約**: Android 9 以下は非対応（何もしない）。お知らせ詳細などの WebView の中身は Force Dark が
-  効かず白いまま（第2段階で CSS 注入予定）。暗い単色 PNG アイコンが暗背景に沈む場合は個別に
-  `View#setForceDarkAllowed(false)` で除外する。
+- **既知の制約**: Android 9 以下は非対応（何もしない）。暗い単色 PNG アイコンが暗背景に沈む場合は個別に
+  `View#setForceDarkAllowed(false)` で除外する。WebView の中身（お知らせ詳細 HTML・アプリ内ブラウザ）は
+  下記 §12 の CSS 注入で対応（既定 ON、ダークモード有効時に連動）。
 - 実装前の見た目確認: 開発者向けオプション「フォースダークをオーバーライド」+ OS ダークテーマで、
   ほぼ同じ見た目をコード無しで確認できる（公式テーマが `forceDarkAllowed` を明示していないため）。
 
@@ -381,6 +381,26 @@ val intent = Intent()
   （ユーザーが予約済みの自動送信は、ホームの取り直しをきっかけに走ることがある）。
 - ラムダ連番は版でずれ得るので、`setupObserveModelView$lambda$N(HomeFragment, MenuForDayDTO)` の形で
   `setupHomeData` を呼ぶものがちょうど 1 つでなければ FAIL。
+
+## 12. WebView のダークモード対応（既定 ON・ダークモード連動）
+- 対象: `ui/NoticeDetailFragment.smali`（`displayWebViewContent`）・`ui/WebViewFragment.smali`（`setupWebView`）、
+  新規 `module/src/.../patch/PatchWebViewDark.java`。設定は `PatchPrefs.webViewDarkEnabled`（キー `webview_dark`、既定 true）。
+- **注入箇所**: それぞれの `WebView.setWebViewClient(WebViewClient)` 直前で
+  `PatchWebViewDark.wrap(webView, client)` を呼び、戻り値を渡す（`invoke-static` の 4-bit 範囲チェックあり）。
+- **動作**:
+  - 二重反転防止のため `setForceDarkAllowed(false)` を呼び、公式 `WebViewClient` を透過ラップして全主要コールバックを委譲。
+  - `PatchDarkMode.shouldDark() && PatchPrefs.webViewDarkEnabled` のとき、背景を `#121212` に設定し、
+    `onPageStarted` / `onPageCommitVisible` / `onPageFinished` で `<style id="domico-patch-dark">` を
+    `evaluateJavascript` 注入（`img` / `video` / `picture` / `canvas` / `svg` は反転除外）。
+  - 設定変更時は `PatchDarkMode.onModeChanged()` / `reapplyAll()` から登録済み `WebView` へ即時再適用（OFF 時は `<style>` 削除・白背景復元）。
+- **既知の制限**: 特殊なインライン背景画像・外部 iframe（別オリジン）内の描画や JavaScript による動的な配色指定は完全には暗転しないことがある。
+
+## 13. WebView の戻る操作（既定 ON）
+- 対象: `MainActivity$setUpBackPress$1.smali`（`handleOnBackPressed`）、
+  新規 `module/src/.../patch/PatchWebViewBack.java`。設定は `PatchPrefs.webViewBackEnabled`（キー `webview_back`、既定 true）。
+- **注入箇所**: `access$deniedBackPress` の `if-eqz` 分岐先ラベル直後に `PatchWebViewBack.handleBack(this$0)` を差し込み、`true` なら `return-void`。
+- **動作**: `DecorView` 配下で `View.isShown()` かつ `canGoBack()` な `WebView` を手前側優先で探し、`goBack()` を実行。
+  通常テキスト表示中のお知らせ詳細では `webViewContainer` が `GONE` のため誤作動しない。
 
 ## ビルド方式: dex 差し替え（apktool 全体リビルドは使わない）
 apktool で `resources.arsc` / `AndroidManifest.xml` を再エンコードすると、一部端末（Xiaomi/HyperOS 等）が `INSTALL_FAILED_USER_RESTRICTED: Invalid apk` で弾く。そこで **外科的 dex 差し替え** に変更した。

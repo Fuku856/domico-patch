@@ -144,7 +144,10 @@ public final class PatchDarkMode {
         if (PatchPrefs.darkMode != MODE_OFF) {
             prepare();
         }
-        MAIN.post(PatchDarkMode::reapplyAll);
+        MAIN.post(() -> {
+            reapplyAll();
+            PatchWebViewDark.reapplyAll();
+        });
         WeakReference<Activity> ref = sTopActivity;
         Activity top = ref == null ? null : ref.get();
         if (top != null) {
@@ -333,6 +336,7 @@ public final class PatchDarkMode {
         for (Object root : roots) {
             applyToRoot(root, dark);
         }
+        PatchWebViewDark.reapplyAll();
     }
 
     static void applyToRoot(Object root, boolean dark) {
