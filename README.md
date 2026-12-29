@@ -59,10 +59,6 @@ Android 10+ の **Force Dark**（OS の自動ダーク）を各ウィンドウ�
 既定 ON でこの 1 秒を 0 にし、起動を速くする。遷移の仕組み自体は公式のままなので、通知タップからの起動（通知の種類に応じた画面への振り分け）やログイン判定は従来どおり動き、待ちが 1 秒短くなるだけ。
 通信待ち（更新確認・トークン更新）そのものは短縮されない。
 
-### 9.5 WebView の戻る操作
-アプリ内ブラウザ（`WebViewFragment`）やお知らせ詳細の HTML 表示（`NoticeDetailFragment`）でページ内遷移をしたあと、
-端末の「戻る」操作で前のページへ戻れるようにする（既定 ON）。戻れる履歴がない場合は通常どおり画面を閉じる。
-
 ### 10. Domico Menu からチェックイン画面を開く（既定オフ）
 Domico Menu などの他のアプリから、公式のチェックイン画面や完了画面を直接開けるようにする。`MainActivity` を
 extra `domico_patch_open` 付きで起動すると、ホームが今日の献立を取り直した後、サーバー応答に応じて画面を開く。
@@ -83,6 +79,12 @@ adb shell am start -n jp.co.kyoritsu.domico/vn.com.bravesoft.androidapp.MainActi
 ```powershell
 adb shell am start -n jp.co.kyoritsu.domico/vn.com.bravesoft.androidapp.MainActivity -f 0x10008000 --es domico_patch_open checkin
 ```
+
+### 11. WebView の戻る操作
+アプリ内ブラウザ（`WebViewFragment`）やお知らせ詳細の HTML 表示（`NoticeDetailFragment`）でページ内遷移をしたあと、
+端末の戻る操作または画面左上の「←」ボタンで前のページへ戻れるようにする（既定 ON）。
+最前面の可視 Fragment 内の WebView のみを対象とし、背後に隠れた画面への誤作動を防ぐ。
+自動リダイレクトで同じ URL に押し戻されるページでは、1.5 秒以内にもう一度戻る操作をすると画面を閉じられる。
 
 詳細:
 - 調査メモ: [docs/findings.md](docs/findings.md)

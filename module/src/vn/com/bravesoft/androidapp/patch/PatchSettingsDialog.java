@@ -303,7 +303,8 @@ public final class PatchSettingsDialog {
                 PatchPrefs.KEY_SPLASH_NO_WAIT);
         addRow(ctx, content,
                 "WebView の戻る操作",
-                "アプリ内ブラウザやお知らせ WebView でページ遷移したあと、戻る操作で前のページへ戻れるようにします。",
+                "アプリ内ブラウザやお知らせ WebView でページ遷移したあと、戻る操作で前のページへ戻れます"
+                        + "（リダイレクト等で戻れない場合はもう一度押すと画面を閉じます）。",
                 PatchPrefs.KEY_WEBVIEW_BACK);
         addRow(ctx, content,
                 "Domico Menu からチェックイン画面を開く",

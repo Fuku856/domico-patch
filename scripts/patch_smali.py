@@ -40,6 +40,11 @@ Domico 非公式パッチ群の smali 適用スクリプト。
      献立応答の観測ラムダ): PatchOpenCheckin を呼び、Intent の extra で要求されて
      いるとき、サーバー応答に応じて公式の完了画面を開くか、ホームの
      checkInAction (反射で呼ぶので、存在をここで確かめる) を呼ぶ。
+  18. WebView ダークモード(NoticeDetailFragment.displayWebViewContent /
+     WebViewFragment.setupWebView): setWebViewClient 直前で
+     PatchWebViewDark.wrap を呼び、CSS + 計算スタイル JS 注入でダーク化する。
+  19. WebView 戻る操作(MainActivity$setUpBackPress$1.handleOnBackPressed):
+     deniedBackPress 判定直後に PatchWebViewBack.handleBack を挿入する。
 
 番号は本ファイル内の節番号("# ---- patch N")で、README / docs/patch-notes.md の
 見出し番号とは独立している(各文書は機能の並びで番号を振る)。
@@ -1382,6 +1387,18 @@ SET_WEBVIEW_CLIENT_RE = re.compile(
     r"Landroid/webkit/WebView;->setWebViewClient\(Landroid/webkit/WebViewClient;\)V\s*$"
 )
 INVOKE_STATIC_MAX_REG = 15
+CHECK_CAST_WV_CLIENT_RE = re.compile(
+    r"^\s*check-cast\s+([vp]\d+),\s*Landroid/webkit/WebViewClient;\s*$"
+)
+
+
+def _prev_meaningful_line(lines, start, idx):
+    for j in range(idx - 1, start, -1):
+        s = lines[j].strip()
+        if not s or s.startswith(".line ") or s.startswith("#"):
+            continue
+        return s
+    return None
 
 
 def _patch_webview_dark(base_dir, rel, method_sig, label, check_only):
@@ -1408,12 +1425,25 @@ def _patch_webview_dark(base_dir, rel, method_sig, label, check_only):
             f"expected 1 setWebViewClient call in {label}, found {len(hits)}"
         )
     k, indent, wv_reg, client_reg = hits[0]
+    if wv_reg == client_reg:
+        return False, False, (
+            f"setWebViewClient uses identical registers in {label}: {wv_reg}"
+        )
     wv_abs = _abs_reg(wv_reg, locals_count)
     client_abs = _abs_reg(client_reg, locals_count)
     if wv_abs > INVOKE_STATIC_MAX_REG or client_abs > INVOKE_STATIC_MAX_REG:
         return False, False, (
             f"setWebViewClient register out of 4-bit range in {label}: "
             f"{wv_reg}(v{wv_abs}), {client_reg}(v{client_abs})"
+        )
+    # 直前が check-cast <client_reg>, WebViewClient であることを確認し、
+    # move-result-object でサブクラス型を潰して VerifyError になる事態を防ぐ。
+    prev = _prev_meaningful_line(lines, start, k)
+    cm = CHECK_CAST_WV_CLIENT_RE.match(prev) if prev else None
+    if not cm or cm.group(1) != client_reg:
+        return False, False, (
+            f"expected check-cast {client_reg}, Landroid/webkit/WebViewClient; "
+            f"immediately before setWebViewClient in {label}"
         )
     if check_only:
         return True, False, f"would wrap setWebViewClient in {label} [dry-run]"
@@ -1506,24 +1536,32 @@ def patch_webview_back(base_dir, check_only):
     label_hits = [k for k in range(branch_idx + 1, end) if lines[k].strip() == cont_label]
     if len(label_hits) != 1:
         return False, False, f"expected 1 label {cont_label}, found {len(label_hits)}"
+    # res_reg は :<cont_label> 到達時点で必ず 0 の未使用 boolean なので再利用が安全。
+    res_abs = _abs_reg(res_reg, locals_count)
+    p0_abs = _abs_reg("p0", locals_count)
+    if res_abs > INVOKE_STATIC_MAX_REG or p0_abs > INVOKE_STATIC_MAX_REG:
+        return False, False, (
+            f"handleOnBackPressed register out of 4-bit range: "
+            f"{res_reg}(v{res_abs}), p0(v{p0_abs})"
+        )
     insert_at = label_hits[0] + 1
     indent = "    "
     if check_only:
         return True, False, "would hook handleOnBackPressed for WebView back [dry-run]"
     lines[insert_at:insert_at] = [
         f"{indent}{M_WEBVIEW_BACK}\n",
-        f"{indent}iget-object v0, p0, "
+        f"{indent}iget-object {res_reg}, p0, "
         f"Lvn/com/bravesoft/androidapp/MainActivity$setUpBackPress$1;->this$0:"
         f"Lvn/com/bravesoft/androidapp/MainActivity;\n",
-        f"{indent}invoke-static {{v0}}, {PKG_WEBVIEW_BACK}->"
+        f"{indent}invoke-static {{{res_reg}}}, {PKG_WEBVIEW_BACK}->"
         f"handleBack(Landroid/app/Activity;)Z\n",
-        f"{indent}move-result v0\n",
-        f"{indent}if-eqz v0, :domico_wv_back_skip\n",
+        f"{indent}move-result {res_reg}\n",
+        f"{indent}if-eqz {res_reg}, :domico_wv_back_skip\n",
         f"{indent}return-void\n",
         f"{indent}:domico_wv_back_skip\n",
     ]
     write_lines(path, lines)
-    return True, True, "hooked handleOnBackPressed for WebView back"
+    return True, True, f"hooked handleOnBackPressed for WebView back (scratch={res_reg})"
 
 
 # ---- driver ----------------------------------------------------------------

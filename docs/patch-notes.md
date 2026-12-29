@@ -386,21 +386,32 @@ val intent = Intent()
 - 対象: `ui/NoticeDetailFragment.smali`（`displayWebViewContent`）・`ui/WebViewFragment.smali`（`setupWebView`）、
   新規 `module/src/.../patch/PatchWebViewDark.java`。設定は `PatchPrefs.webViewDarkEnabled`（キー `webview_dark`、既定 true）。
 - **注入箇所**: それぞれの `WebView.setWebViewClient(WebViewClient)` 直前で
-  `PatchWebViewDark.wrap(webView, client)` を呼び、戻り値を渡す（`invoke-static` の 4-bit 範囲チェックあり）。
+  `PatchWebViewDark.wrap(webView, client)` を呼び、戻り値を渡す
+  （`invoke-static` の 4-bit 範囲・レジスタ重複・直前 `check-cast WebViewClient` を検証）。
 - **動作**:
-  - 二重反転防止のため `setForceDarkAllowed(false)` を呼び、公式 `WebViewClient` を透過ラップして全主要コールバックを委譲。
-  - `PatchDarkMode.shouldDark() && PatchPrefs.webViewDarkEnabled` のとき、背景を `#121212` に設定し、
-    `onPageStarted` / `onPageCommitVisible` / `onPageFinished` で `<style id="domico-patch-dark">` を
-    `evaluateJavascript` 注入（`img` / `video` / `picture` / `canvas` / `svg` は反転除外）。
-  - 設定変更時は `PatchDarkMode.onModeChanged()` / `reapplyAll()` から登録済み `WebView` へ即時再適用（OFF 時は `<style>` 削除・白背景復元）。
-- **既知の制限**: 特殊なインライン背景画像・外部 iframe（別オリジン）内の描画や JavaScript による動的な配色指定は完全には暗転しないことがある。
+  - Android 10+（`PatchDarkMode` 本体と同条件）で有効化。二重反転防止のため `setForceDarkAllowed(false)` を呼び、
+    `PatchDarkTint.walk()` 側でも `WebView` を対象外にして白背景（OFF 時）の上書き競合を防ぐ。
+  - 公式 `WebViewClient` を透過ラップして全主要コールバックを委譲し、`loadUrl()` 先行の
+    `NoticeDetailFragment` 向けに取り逃し防止の `webView.post()` 適用と再アタッチ時リスナーを備える。
+  - ハイブリッド方式: 静的 `<style id="domico-patch-dark">` は最小限（`:root`, `html, body`, `a`, フォーム部品,
+    `img`/`video`/`svg`/`canvas` 保護）に留め、JS 側で計算スタイル（`getComputedStyle`）を判定して
+    「明るい無彩色背景だけ非透明の暗色 `#121212` / 固定ヘッダー・枠付き要素は `#1e1e1e`」
+    「暗い無彩色文字だけ `#e6e6e6`（赤・青などの有彩色は維持）」へ置換する（最大 2,500 要素、
+    `MutationObserver` で動的要素へ追従、OFF 時は `data-dp-bg`/`data-dp-fg` から元の値を復元）。
+  - 設定変更時は `PatchDarkMode.reapplyAll()` 先頭から 1 回だけ呼び出し、ウィンドウへアタッチ中の `WebView` に即時再適用する。
+- **既知の制限**: 特殊なインライン背景画像・外部 iframe（別オリジン）内の描画は完全には暗転しないことがある。
 
 ## 13. WebView の戻る操作（既定 ON）
 - 対象: `MainActivity$setUpBackPress$1.smali`（`handleOnBackPressed`）、
   新規 `module/src/.../patch/PatchWebViewBack.java`。設定は `PatchPrefs.webViewBackEnabled`（キー `webview_back`、既定 true）。
-- **注入箇所**: `access$deniedBackPress` の `if-eqz` 分岐先ラベル直後に `PatchWebViewBack.handleBack(this$0)` を差し込み、`true` なら `return-void`。
-- **動作**: `DecorView` 配下で `View.isShown()` かつ `canGoBack()` な `WebView` を手前側優先で探し、`goBack()` を実行。
-  通常テキスト表示中のお知らせ詳細では `webViewContainer` が `GONE` のため誤作動しない。
+- **注入箇所**: `access$deniedBackPress` の `if-eqz` 分岐先ラベル直後に `PatchWebViewBack.handleBack(this$0)` を差し込み、`true` なら `return-void`
+  （スクラッチには `access$deniedBackPress` の戻りレジスタ `res_reg` を再利用し、`res_reg` / `p0` の 4-bit 範囲を検証）。
+- **動作**:
+  - `FragmentActivity` では最前面の可視 Fragment（子 Fragment 含む）の View 配下だけを対象にし、
+    `FragmentAggregator.addFragmentAnimation` で背後に残った WebView への誤作動を防ぐ。
+  - 通常テキスト表示中のお知らせ詳細では `webViewContainer` が `GONE` のため誤作動しない。
+  - 左上の「←」ボタン（`BaseFragment.showBackButton`）も `OnBackPressedDispatcher` を通るため同様に履歴を戻る。
+  - 自動リダイレクトで同じ URL に押し戻されるページから抜けられるよう、直前の `goBack()` から 1.5 秒以内に同一 URL のままなら `false` を返して画面を閉じる。
 
 ## ビルド方式: dex 差し替え（apktool 全体リビルドは使わない）
 apktool で `resources.arsc` / `AndroidManifest.xml` を再エンコードすると、一部端末（Xiaomi/HyperOS 等）が `INSTALL_FAILED_USER_RESTRICTED: Invalid apk` で弾く。そこで **外科的 dex 差し替え** に変更した。

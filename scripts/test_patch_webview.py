@@ -153,6 +153,30 @@ class PatchWebViewTests(unittest.TestCase):
         self.assertIn("4-bit range", first[2])
         self.assertEqual(out, src)
 
+    def test_webview_dark_fails_when_p_register_out_of_range(self):
+        # .registers 18 + 引数 2 語 (p0=v16, p1=v17) -> p1 は 4-bit 範囲外
+        src = SAMPLE_NOTICE.replace(".registers 12", ".registers 18")
+        first, _second, out = self._run(
+            patch_smali.patch_webview_dark_notice, patch_smali.REL_NOTICE_DETAIL, src
+        )
+        self.assertFalse(first[0])
+        self.assertIn("4-bit range", first[2])
+        self.assertEqual(out, src)
+
+    def test_webview_dark_fails_when_identical_regs_or_no_check_cast(self):
+        same_reg = SAMPLE_WEBVIEW.replace(
+            "invoke-virtual {v4, v1}", "invoke-virtual {v1, v1}"
+        )
+        no_cast = SAMPLE_WEBVIEW.replace(
+            "    check-cast v1, Landroid/webkit/WebViewClient;\n\n", ""
+        )
+        for src in (same_reg, no_cast):
+            first, _second, out = self._run(
+                patch_smali.patch_webview_dark_frag, patch_smali.REL_WEBVIEW_FRAG, src
+            )
+            self.assertFalse(first[0])
+            self.assertEqual(out, src)
+
     def test_webview_back_injects_after_cond_label_and_is_idempotent(self):
         first, second, out = self._run(
             patch_smali.patch_webview_back, patch_smali.REL_BACKPRESS, SAMPLE_BACK
@@ -193,6 +217,32 @@ class PatchWebViewTests(unittest.TestCase):
             patch_smali.patch_webview_back, patch_smali.REL_BACKPRESS, src
         )
         self.assertFalse(first[0])
+        self.assertEqual(out, src)
+
+    def test_webview_back_reuses_res_reg_v1(self):
+        src = SAMPLE_BACK.replace("move-result v0", "move-result v1").replace(
+            "if-eqz v0, :cond_9", "if-eqz v1, :cond_9"
+        )
+        first, second, out = self._run(
+            patch_smali.patch_webview_back, patch_smali.REL_BACKPRESS, src
+        )
+        self.assertEqual(first[:2], (True, True))
+        self.assertEqual(second[:2], (True, False))
+        self.assertIn("invoke-static {v1},", out)
+        self.assertIn("move-result v1", out)
+        self.assertIn("if-eqz v1, :domico_wv_back_skip", out)
+
+    def test_webview_back_fails_when_res_reg_out_of_range(self):
+        src = (
+            SAMPLE_BACK.replace(".registers 3", ".registers 18")
+            .replace("move-result v0", "move-result v16")
+            .replace("if-eqz v0, :cond_9", "if-eqz v16, :cond_9")
+        )
+        first, _second, out = self._run(
+            patch_smali.patch_webview_back, patch_smali.REL_BACKPRESS, src
+        )
+        self.assertFalse(first[0])
+        self.assertIn("4-bit range", first[2])
         self.assertEqual(out, src)
 
 
