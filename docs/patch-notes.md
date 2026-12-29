@@ -433,6 +433,29 @@ val intent = Intent()
   および `PatchDelay.mealPageDelay`（公式 600ms → 100ms、アニメーション競合回避の最小猶予）で置換。
   `Math.max(0L, Math.min(...))` により負値および公式が短くしたときに逆に遅くなる事態を防ぐ。
 
+## 16. お知らせ本文の選択コピー・リンク化（既定 ON）
+- 対象: `ui/NoticeDetailFragment.smali`（`displayContentNormal`）、
+  新規 `module/src/.../patch/PatchNoticeText.java`。設定は `PatchPrefs.noticeCopyEnabled`（キー `notice_copy`、既定 true）。
+- **注入箇所**: `CustomTextViewLink.setAutoLinkOnClickListener` 直後に
+  `PatchNoticeText.enhance(Fragment, Object)` を `invoke-static/range {p0 .. p1}` で挿入（`p0`/`p1` が上書きされていないことを事前検証）。
+- **設計上の要点**:
+  - 公式レイアウトの見出し ID は誤字のまま `tvTitile` であるため、`getIdentifier("tvTitile", "id", pkg)` で解決する。
+  - `Linkify.addLinks()` は既存スパンを消してしまうため、既存の `TouchableSpan`（URL）を残したまま `Patterns.EMAIL_ADDRESS` と電話番号正規表現に一致する非重複範囲へ `URLSpan`（`mailto:` / `tel:`）を直接追加する。
+  - `setTextIsSelectable(true)` は `MovementMethod` を `ArrowKeyMovementMethod` で上書きするため、その後で `SelectableLinkMovementMethod extends ArrowKeyMovementMethod` を設定し、未選択・短タップ・移動量 `touchSlop` 未満のときだけ `ClickableSpan.onClick` を発火させる。
+  - ツールバー右端の未使用 `tvRight` に「コピー」を配置し、見出し＋本文を `ClipboardManager` へコピーする。
+- **既知の制限**: 公式 `CustomTextViewLink.setHighlightColor(int)` は常に `0`（透明）を渡す仕様のため、本文の選択範囲ハイライトは透明になる（ハンドル・コピー操作は正常に動作）。
+
+## 17. PDF の共有・外部アプリで開く・ダウンロード保存（既定 ON）
+- 対象: `ui/PDFViewFragment$init$2.smali`（`onDownloadComplete`）・`ui/EmergencyPDFFragment.smali`（`displayPDFWithPath`）、
+  新規 `module/src/.../patch/PatchPdfShare.java`、コンパイル用スタブ `module/stubs/androidx/core/content/FileProvider.java`。
+  設定は `PatchPrefs.pdfShareEnabled`（キー `pdf_share`、既定 true）。
+- **注入箇所**:
+  - `PDFViewFragment$init$2.onDownloadComplete`: `PDFViewFragment.hideLoading()` 直後に `PatchPdfShare.install(frag_reg)` を挿入（4-bit 範囲を検証）。
+  - `EmergencyPDFFragment.displayPDFWithPath`: `PDFView$Configurator.load()` の存在を確認し、単一の `return-void` 直前に `PatchPdfShare.install(p0)` を `/range` 形式で挿入。
+- **FileProvider の制約回避**: 公式 `res/xml/file_paths.xml` は `<external-path name="kyoritsu_photo" path="." />` のみを許可しており、`getFilesDir()` 配下の PDF をそのまま `FileProvider.getUriForFile` に渡せない。そのため、共有・外部起動時はバックグラウンドスレッドで `getExternalCacheDir()/shared_pdf/<sanitized>.pdf` へコピーし、1 時間超の古い一時ファイルを掃除したうえで `ctx.getPackageName() + ".provider"` の authority から URI を発行する（`--package` デバッグビルドにも対応）。
+- **ダウンロード保存**: API 29+ は `MediaStore.Downloads.EXTERNAL_CONTENT_URI`（`IS_PENDING=1` → 書き込み → `IS_PENDING=0`、例外時は `delete`）、API 28 以下は `getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)` へ保存する。
+- **既知の制限**: `EmergencyPDFFragment.init` が既存キャッシュを直接表示する経路では `displayPDFWithPath()` が呼ばれないため、2 回目以降のキャッシュ表示時は「共有」が出ない。
+
 ## ビルド方式: dex 差し替え（apktool 全体リビルドは使わない）
 apktool で `resources.arsc` / `AndroidManifest.xml` を再エンコードすると、一部端末（Xiaomi/HyperOS 等）が `INSTALL_FAILED_USER_RESTRICTED: Invalid apk` で弾く。そこで **外科的 dex 差し替え** に変更した。
 

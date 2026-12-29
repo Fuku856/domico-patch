@@ -49,6 +49,10 @@ Domico 非公式パッチ群の smali 適用スクリプト。
      通過確定パス 2 箇所で時刻記録し、onForceUpdateEvent を 15 分間引く。
   21. 画面操作の固定待機短縮(OvernightReportFragment / MealAppFragment):
      Handler.postDelayed の遅延値を PatchDelay で短縮する。
+  22. お知らせ本文の選択コピー・リンク化(NoticeDetailFragment.displayContentNormal):
+     setAutoLinkOnClickListener 直後で PatchNoticeText.enhance を呼ぶ。
+  23. PDF 共有・外部アプリで開く・保存(PDFViewFragment$init$2 / EmergencyPDFFragment):
+     読み込み完了後に PatchPdfShare.install を呼ぶ。
 
 番号は本ファイル内の節番号("# ---- patch N")で、README / docs/patch-notes.md の
 見出し番号とは独立している(各文書は機能の並びで番号を振る)。
@@ -103,6 +107,12 @@ REL_OVERNIGHT_SCROLL = os.path.join(
 REL_MEAL_PAGE = os.path.join(
     "vn", "com", "bravesoft", "androidapp", "ui", "MealAppFragment$callBackPageChange$1.smali"
 )
+REL_PDF_DOWNLOAD = os.path.join(
+    "vn", "com", "bravesoft", "androidapp", "ui", "PDFViewFragment$init$2.smali"
+)
+REL_EMERGENCY_PDF = os.path.join(
+    "vn", "com", "bravesoft", "androidapp", "ui", "EmergencyPDFFragment.smali"
+)
 
 # マーカー(冪等判定)
 M_TOAST = "# domico-patch: gated login-toast click-through"
@@ -129,6 +139,9 @@ M_FORCEUPDATE_MARK = "# domico-patch: mark force-update checked on pass"
 M_FORCEUPDATE_THROTTLE = "# domico-patch: throttle tab force-update event (gated)"
 M_DELAY_OVERNIGHT = "# domico-patch: shorten overnight infinite-scroll delay (gated)"
 M_DELAY_MEAL = "# domico-patch: shorten meal page-change delay (gated)"
+M_NOTICE_TEXT = "# domico-patch: notice text select/copy & linkify (gated)"
+M_PDF_SHARE_NOTICE = "# domico-patch: pdf share toolbar button (notice PDF, gated)"
+M_PDF_SHARE_EMERGENCY = "# domico-patch: pdf share toolbar button (emergency PDF, gated)"
 
 
 def log(m):
@@ -1799,6 +1812,144 @@ def patch_delay_meal(base_dir, check_only):
     )
 
 
+# ---- patch 22: notice detail text select/copy & linkify --------------------
+
+PKG_NOTICE_TEXT = PATCH_PKG + "PatchNoticeText;"
+SET_AUTOLINK_LISTENER_RE = re.compile(
+    r"^(\s*)invoke-virtual\s*\{[vp]\d+,\s*[vp]\d+\},\s*"
+    r"Lvn/com/bravesoft/androidapp/views/textviewlink/CustomTextViewLink;->"
+    r"setAutoLinkOnClickListener\("
+    r"Lvn/com/bravesoft/androidapp/views/textviewlink/CustomTextViewLink\$AutoLinkOnClickListener;\)V\s*$"
+)
+
+
+def patch_notice_text(base_dir, check_only):
+    _root, path = find_smali_dir(base_dir, REL_NOTICE_DETAIL)
+    if not path:
+        return False, False, "NoticeDetailFragment.smali not found"
+    lines = read_lines(path)
+    if M_NOTICE_TEXT in "".join(lines):
+        return True, False, "already patched - skipped"
+    start, end = method_bounds(
+        lines,
+        ".method private final displayContentNormal(Lvn/com/bravesoft/androidapp/model/NoticeDTO;)V",
+    )
+    if start is None or end is None:
+        return False, False, "displayContentNormal(NoticeDTO) not found"
+
+    hits = [
+        (k, m.group(1))
+        for k in range(start + 1, end)
+        if (m := SET_AUTOLINK_LISTENER_RE.match(lines[k]))
+    ]
+    if len(hits) != 1:
+        return False, False, (
+            f"expected 1 setAutoLinkOnClickListener call in displayContentNormal, found {len(hits)}"
+        )
+    anchor, indent = hits[0]
+    clobbered = _first_param_write(lines[start + 1 : anchor], {"p0", "p1"})
+    if clobbered is not None:
+        return False, False, (
+            f"parameter {clobbered} overwritten before setAutoLinkOnClickListener "
+            f"in displayContentNormal"
+        )
+    if check_only:
+        return True, False, "would enhance notice text in displayContentNormal [dry-run]"
+    lines[anchor + 1 : anchor + 1] = [
+        f"{indent}{M_NOTICE_TEXT}\n",
+        f"{indent}invoke-static/range {{p0 .. p1}}, {PKG_NOTICE_TEXT}->"
+        f"enhance(Landroidx/fragment/app/Fragment;Ljava/lang/Object;)V\n",
+    ]
+    write_lines(path, lines)
+    return True, True, "enhanced notice text in displayContentNormal"
+
+
+# ---- patch 23: PDF share / external open / save to Downloads ---------------
+
+PKG_PDF_SHARE = PATCH_PKG + "PatchPdfShare;"
+PDF_HIDE_LOADING_RE = re.compile(
+    r"^(\s*)invoke-virtual\s*\{([vp]\d+)\},\s*"
+    r"Lvn/com/bravesoft/androidapp/ui/PDFViewFragment;->hideLoading\(\)V\s*$"
+)
+PDF_CONFIG_LOAD_CALL = "Lcom/github/barteksc/pdfviewer/PDFView$Configurator;->load()V"
+RETURN_VOID_RE = re.compile(r"^(\s*)return-void\s*$")
+
+
+def patch_pdf_share_notice(base_dir, check_only):
+    _root, path = find_smali_dir(base_dir, REL_PDF_DOWNLOAD)
+    if not path:
+        return False, False, "PDFViewFragment$init$2.smali not found"
+    lines = read_lines(path)
+    if M_PDF_SHARE_NOTICE in "".join(lines):
+        return True, False, "already patched - skipped"
+    start, end = method_bounds(lines, ".method public onDownloadComplete()V")
+    if start is None or end is None:
+        return False, False, "PDFViewFragment$init$2.onDownloadComplete() not found"
+    locals_count = _method_locals(lines, start)
+    if locals_count is None:
+        return False, False, "register declaration not found in onDownloadComplete"
+
+    hits = [
+        (k, m.group(1), m.group(2))
+        for k in range(start + 1, end)
+        if (m := PDF_HIDE_LOADING_RE.match(lines[k]))
+    ]
+    if len(hits) != 1:
+        return False, False, (
+            f"expected 1 PDFViewFragment->hideLoading() in onDownloadComplete, found {len(hits)}"
+        )
+    anchor, indent, frag_reg = hits[0]
+    frag_abs = _abs_reg(frag_reg, locals_count)
+    if frag_abs > INVOKE_STATIC_MAX_REG:
+        return False, False, (
+            f"fragment register {frag_reg}(v{frag_abs}) out of 4-bit range in onDownloadComplete"
+        )
+    if check_only:
+        return True, False, (
+            f"would install PDF share button in onDownloadComplete (frag={frag_reg}) [dry-run]"
+        )
+    lines[anchor + 1 : anchor + 1] = [
+        f"{indent}{M_PDF_SHARE_NOTICE}\n",
+        f"{indent}invoke-static {{{frag_reg}}}, {PKG_PDF_SHARE}->"
+        f"install(Landroidx/fragment/app/Fragment;)V\n",
+    ]
+    write_lines(path, lines)
+    return True, True, f"installed PDF share button in onDownloadComplete (frag={frag_reg})"
+
+
+def patch_pdf_share_emergency(base_dir, check_only):
+    _root, path = find_smali_dir(base_dir, REL_EMERGENCY_PDF)
+    if not path:
+        return False, False, "EmergencyPDFFragment.smali not found"
+    lines = read_lines(path)
+    if M_PDF_SHARE_EMERGENCY in "".join(lines):
+        return True, False, "already patched - skipped"
+    start, end = method_bounds(lines, ".method private final displayPDFWithPath()V")
+    if start is None or end is None:
+        return False, False, "EmergencyPDFFragment.displayPDFWithPath() not found"
+    if not any(PDF_CONFIG_LOAD_CALL in lines[k] for k in range(start + 1, end)):
+        return False, False, "PDFView$Configurator->load() not found in displayPDFWithPath"
+    ret_hits = [
+        (k, m.group(1))
+        for k in range(start + 1, end)
+        if (m := RETURN_VOID_RE.match(lines[k]))
+    ]
+    if len(ret_hits) != 1:
+        return False, False, (
+            f"expected 1 return-void in displayPDFWithPath, found {len(ret_hits)}"
+        )
+    ret_idx, indent = ret_hits[0]
+    if check_only:
+        return True, False, "would install PDF share button in displayPDFWithPath [dry-run]"
+    lines[ret_idx:ret_idx] = [
+        f"{indent}{M_PDF_SHARE_EMERGENCY}\n",
+        f"{indent}invoke-static/range {{p0 .. p0}}, {PKG_PDF_SHARE}->"
+        f"install(Landroidx/fragment/app/Fragment;)V\n",
+    ]
+    write_lines(path, lines)
+    return True, True, "installed PDF share button in displayPDFWithPath"
+
+
 # ---- driver ----------------------------------------------------------------
 
 # (名前, 関数, 対象クラスの相対 smali パス)。
@@ -1830,6 +1981,9 @@ PATCHES = [
     ("force-update-throttle", patch_forceupdate_throttle, REL_MAINACTIVITY),
     ("delay-overnight", patch_delay_overnight, REL_OVERNIGHT_SCROLL),
     ("delay-meal", patch_delay_meal, REL_MEAL_PAGE),
+    ("notice-text", patch_notice_text, REL_NOTICE_DETAIL),
+    ("pdf-share-notice", patch_pdf_share_notice, REL_PDF_DOWNLOAD),
+    ("pdf-share-emergency", patch_pdf_share_emergency, REL_EMERGENCY_PDF),
 ]
 
 

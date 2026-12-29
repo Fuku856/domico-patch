@@ -315,6 +315,14 @@ public final class PatchSettingsDialog {
                         + "（リダイレクト等で戻れない場合はもう一度押すと画面を閉じます）。",
                 PatchPrefs.KEY_WEBVIEW_BACK);
         addRow(ctx, content,
+                "お知らせ本文の選択コピー・リンク化",
+                "お知らせ詳細の見出し・本文を選択コピーでき、メールアドレス・電話番号もタップ可能にします。右上に一括コピーボタンを追加します。",
+                PatchPrefs.KEY_NOTICE_COPY);
+        addRow(ctx, content,
+                "PDF の共有・外部アプリで開く",
+                "PDF 閲覧画面の右上に「共有」ボタンを追加し、外部アプリで開く・共有・ダウンロード保存を行えます。",
+                PatchPrefs.KEY_PDF_SHARE);
+        addRow(ctx, content,
                 "Domico Menu からチェックイン画面を開く",
                 "Domico Menu から公式のチェックイン画面や完了画面を直接開けるようにします。"
                         + "時間外にチェックイン画面を開くには「時間外チェックイン」もオンにします。（既定オフ）",
