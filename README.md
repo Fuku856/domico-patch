@@ -93,6 +93,14 @@ adb shell am start -n jp.co.kyoritsu.domico/vn.com.bravesoft.androidapp.MainActi
 ### 13. 画面操作の待機時間短縮
 外泊届一覧の下端スクロール読み込み（公式 1,000ms → 50ms）と食事画面の日付スワイプ後のカレンダー同期（公式 600ms → 100ms）に入る固定待機を短縮する（既定 ON）。
 
+### 14. お知らせ本文の選択コピー・リンク化
+お知らせ詳細（通常テキスト表示）の日付・見出し・本文を選択してコピーできるようにする（既定 ON）。
+既存の URL リンクを維持したままメールアドレス・電話番号もタップ可能にし、ツールバー右上に「コピー」ボタン（見出し＋本文の一括コピー）を追加する。
+
+### 15. PDF の共有・外部アプリで開く・ダウンロード保存
+お知らせ PDF（`PDFViewFragment`）および緊急 PDF（`EmergencyPDFFragment`）のツールバー右上に「共有」ボタンを追加する（既定 ON）。
+タップすると「外部アプリで開く」「他のアプリへ共有」「ダウンロードに保存」から操作できる。
+
 詳細:
 - 調査メモ: [docs/findings.md](docs/findings.md)
 - 差分メモ: [docs/patch-notes.md](docs/patch-notes.md)
