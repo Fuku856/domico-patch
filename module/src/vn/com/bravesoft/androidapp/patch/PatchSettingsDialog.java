@@ -302,6 +302,14 @@ public final class PatchSettingsDialog {
                 "起動画面で更新確認後に入る固定 1 秒の待機を省き、起動を速くします。（通信待ちは短縮されません）",
                 PatchPrefs.KEY_SPLASH_NO_WAIT);
         addRow(ctx, content,
+                "タブ切替時の更新確認を間引く",
+                "下部タブを切り替えるたびに走る公式の更新確認通信（v1/settings）を 15 分間隔に間引き、無駄な通信を減らします。",
+                PatchPrefs.KEY_THROTTLE_UPDATE);
+        addRow(ctx, content,
+                "画面操作の待機時間を短縮",
+                "外泊届一覧の追加読み込み（1 秒）と食事画面の日付スワイプ（0.6 秒）に入る固定待機を短縮します。",
+                PatchPrefs.KEY_UI_DELAY_SKIP);
+        addRow(ctx, content,
                 "WebView の戻る操作",
                 "アプリ内ブラウザやお知らせ WebView でページ遷移したあと、戻る操作で前のページへ戻れます"
                         + "（リダイレクト等で戻れない場合はもう一度押すと画面を閉じます）。",

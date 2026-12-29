@@ -2,8 +2,14 @@ package vn.com.bravesoft.androidapp.patch;
 
 import android.app.Activity;
 import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.widget.Toast;
 
+import org.greenrobot.eventbus.EventBus;
+
+import vn.com.bravesoft.androidapp.event.PassUpdateEvent;
 import vn.com.bravesoft.androidapp.model.ForceUpdateDTO;
 
 /**
@@ -23,11 +29,19 @@ import vn.com.bravesoft.androidapp.model.ForceUpdateDTO;
  */
 public final class PatchForceUpdate {
 
+    /** タブ切替ごとの更新確認 (ForceUpdateEvent) を間引く最小間隔 (15 分)。 */
+    static final long THROTTLE_WINDOW_MS = 15L * 60L * 1000L;
+
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
     /** 現プロセス内で検知した強制要求先の公式バージョン文字列 (未検知時は null)。 */
     private static volatile String detectedVersion;
 
     /** 現プロセス内で控えめな Toast 通知を既に出したかどうか。 */
     private static volatile boolean toastShown;
+
+    /** 前回 v1/settings の更新確認を通した時刻 (elapsedRealtime, 0 は未確認)。 */
+    private static volatile long lastCheckElapsedMs;
 
     private PatchForceUpdate() {
     }
@@ -80,5 +94,40 @@ public final class PatchForceUpdate {
      */
     public static String getDetectedVersion() {
         return detectedVersion;
+    }
+
+    /**
+     * {@code MainActivity} の {@code ForceUpdateDTO} 観測メソッドで、通信成功かつ
+     * 強制更新ダイアログで止まらず通常通過が確定した直前に時刻を記録する。
+     * オフライン失敗時や強制更新ブロック時に誤って間引き状態にしないための配置。
+     */
+    public static void markChecked() {
+        lastCheckElapsedMs = SystemClock.elapsedRealtime();
+    }
+
+    /**
+     * {@code MainActivity.onForceUpdateEvent()}（下部タブ切替等）を間引くべきか判定する。
+     *
+     * @return {@code true} なら {@code forceUpdate()} 通信をスキップする。
+     */
+    public static boolean shouldThrottleEvent() {
+        long now = SystemClock.elapsedRealtime();
+        long last = lastCheckElapsedMs;
+        if (PatchPrefs.throttleTabUpdateCheck
+                && last > 0L
+                && now >= last
+                && (now - last) < THROTTLE_WINDOW_MS) {
+            // openTab() の commit() → Fragment.onStart() より先に同期送信すると
+            // MealAppFragment の初回チュートリアル等が未登録で取り逃がすため次フレームへ遅延させる。
+            MAIN.post(() -> {
+                try {
+                    EventBus.getDefault().post(new PassUpdateEvent(true));
+                } catch (Throwable ignored) {
+                }
+            });
+            return true;
+        }
+        // 実際の v1/settings 応答が成功して通過したときだけ markChecked() で記録する。
+        return false;
     }
 }
