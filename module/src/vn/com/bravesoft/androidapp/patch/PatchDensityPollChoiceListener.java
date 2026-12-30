@@ -1,8 +1,6 @@
 package vn.com.bravesoft.androidapp.patch;
 
-import android.app.AlertDialog;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.view.View;
 import android.widget.TextView;
 
@@ -11,7 +9,7 @@ import android.widget.TextView;
  * タップで 3 択ダイアログを開き、選択値（秒、0=オフ）を保存してタイマーへ反映する。
  */
 public final class PatchDensityPollChoiceListener
-        implements View.OnClickListener, DialogInterface.OnClickListener {
+        implements View.OnClickListener, PatchSettingsStyle.ChoiceCallback {
 
     static final String[] LABELS = {"オフ（既定）", "60秒", "30秒"};
     static final int[] VALUES = {0, 60, 30};
@@ -40,20 +38,16 @@ public final class PatchDensityPollChoiceListener
 
     @Override
     public void onClick(View v) {
-        new AlertDialog.Builder(ctx)
-                .setTitle("食堂混雑度の自動更新")
-                .setSingleChoiceItems(LABELS, currentIndex(ctx), this)
-                .setNegativeButton("キャンセル", null)
-                .show();
+        PatchSettingsStyle.showChoiceDialog(
+                ctx, "食堂混雑度の自動更新", LABELS, currentIndex(ctx), this);
     }
 
     @Override
-    public void onClick(DialogInterface dialog, int which) {
+    public void onSelected(int which) {
         if (which >= 0 && which < VALUES.length) {
             PatchPrefs.setInt(ctx, PatchPrefs.KEY_DENSITY_POLL_SEC, VALUES[which]);
             refreshLabel();
             PatchDensity.onSettingsChanged();
         }
-        dialog.dismiss();
     }
 }

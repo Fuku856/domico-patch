@@ -1,8 +1,6 @@
 package vn.com.bravesoft.androidapp.patch;
 
-import android.app.AlertDialog;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.view.View;
 import android.widget.TextView;
 
@@ -11,7 +9,7 @@ import android.widget.TextView;
  * タップで 4 択ダイアログを開き、選択値（秒、0=標準 3 分）を保存する。
  */
 public final class PatchMessagePollChoiceListener
-        implements View.OnClickListener, DialogInterface.OnClickListener {
+        implements View.OnClickListener, PatchSettingsStyle.ChoiceCallback {
 
     static final String[] LABELS = {"標準（3分）", "60秒", "30秒", "15秒"};
     static final int[] VALUES = {0, 60, 30, 15};
@@ -40,19 +38,15 @@ public final class PatchMessagePollChoiceListener
 
     @Override
     public void onClick(View v) {
-        new AlertDialog.Builder(ctx)
-                .setTitle("メッセージ自動更新の間隔")
-                .setSingleChoiceItems(LABELS, currentIndex(ctx), this)
-                .setNegativeButton("キャンセル", null)
-                .show();
+        PatchSettingsStyle.showChoiceDialog(
+                ctx, "メッセージ自動更新の間隔", LABELS, currentIndex(ctx), this);
     }
 
     @Override
-    public void onClick(DialogInterface dialog, int which) {
+    public void onSelected(int which) {
         if (which >= 0 && which < VALUES.length) {
             PatchPrefs.setInt(ctx, PatchPrefs.KEY_MESSAGE_POLL_SEC, VALUES[which]);
             refreshLabel();
         }
-        dialog.dismiss();
     }
 }

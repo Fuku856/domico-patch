@@ -1,8 +1,6 @@
 package vn.com.bravesoft.androidapp.patch;
 
-import android.app.AlertDialog;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.view.View;
 import android.widget.TextView;
 
@@ -11,7 +9,7 @@ import android.widget.TextView;
  * 選択値を {@link PatchPrefs#KEY_START_TAB} に保存する。
  */
 public final class PatchStartTabChoiceListener
-        implements View.OnClickListener, DialogInterface.OnClickListener {
+        implements View.OnClickListener, PatchSettingsStyle.ChoiceCallback {
 
     static final String[] LABELS = {"ホーム", "食事予約", "メッセージ", "外泊届", "メニュー"};
 
@@ -34,19 +32,15 @@ public final class PatchStartTabChoiceListener
 
     @Override
     public void onClick(View v) {
-        new AlertDialog.Builder(ctx)
-                .setTitle("起動時のタブ")
-                .setSingleChoiceItems(LABELS, currentTab(ctx), this)
-                .setNegativeButton("キャンセル", null)
-                .show();
+        PatchSettingsStyle.showChoiceDialog(
+                ctx, "起動時のタブ", LABELS, currentTab(ctx), this);
     }
 
     @Override
-    public void onClick(DialogInterface dialog, int which) {
+    public void onSelected(int which) {
         if (which >= 0 && which < LABELS.length) {
             PatchPrefs.setInt(ctx, PatchPrefs.KEY_START_TAB, which);
             refreshLabel();
         }
-        dialog.dismiss();
     }
 }
