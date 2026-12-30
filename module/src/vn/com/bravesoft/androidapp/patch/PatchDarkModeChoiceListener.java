@@ -1,8 +1,6 @@
 package vn.com.bravesoft.androidapp.patch;
 
-import android.app.AlertDialog;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.view.View;
 import android.widget.TextView;
 
@@ -11,17 +9,23 @@ import android.widget.TextView;
  * その場で全ウィンドウへ反映する (再起動不要)。
  */
 public final class PatchDarkModeChoiceListener
-        implements View.OnClickListener, DialogInterface.OnClickListener {
+        implements View.OnClickListener, PatchSettingsStyle.ChoiceCallback {
 
     /** index が PatchDarkMode.MODE_* と一致する。 */
     static final String[] LABELS = {"オフ", "端末設定に従う", "常にダーク"};
 
     private final Context ctx;
     private final TextView valueView;
+    private final Runnable afterChange;
 
     PatchDarkModeChoiceListener(Context ctx, TextView valueView) {
+        this(ctx, valueView, null);
+    }
+
+    PatchDarkModeChoiceListener(Context ctx, TextView valueView, Runnable afterChange) {
         this.ctx = ctx;
         this.valueView = valueView;
+        this.afterChange = afterChange;
     }
 
     static int currentMode(Context ctx) {
@@ -35,20 +39,19 @@ public final class PatchDarkModeChoiceListener
 
     @Override
     public void onClick(View v) {
-        new AlertDialog.Builder(ctx)
-                .setTitle("ダークモード")
-                .setSingleChoiceItems(LABELS, currentMode(ctx), this)
-                .setNegativeButton("キャンセル", null)
-                .show();
+        PatchSettingsStyle.showChoiceDialog(
+                ctx, "ダークモード", LABELS, currentMode(ctx), this);
     }
 
     @Override
-    public void onClick(DialogInterface dialog, int which) {
+    public void onSelected(int which) {
         if (which >= 0 && which < LABELS.length) {
             PatchPrefs.setInt(ctx, PatchPrefs.KEY_DARK_MODE, which);
             refreshLabel();
             PatchDarkMode.onModeChanged();
+            if (afterChange != null) {
+                afterChange.run();
+            }
         }
-        dialog.dismiss();
     }
 }

@@ -25,6 +25,7 @@ public final class PatchInit {
             PatchTelemetry.apply(ctx);
             app.registerActivityLifecycleCallbacks(new PatchActivityTracker());
             PatchDarkMode.init(app);
+            PatchShortcuts.sync(ctx);
         } catch (Throwable ignored) {
             // 起動経路なので、失敗しても公式の起動処理は続行させる。
         }

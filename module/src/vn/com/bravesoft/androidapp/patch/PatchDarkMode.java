@@ -314,6 +314,7 @@ public final class PatchDarkMode {
     // ---- 適用 -------------------------------------------------------------------
 
     static void reapplyAll() {
+        PatchWebViewDark.reapplyAll();
         if (!sPrepared) {
             return;
         }

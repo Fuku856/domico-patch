@@ -82,7 +82,7 @@
   公式 `CheckInDialog` がそのまま担う。
 - 設定: `PatchPrefs` に `checkinEnabled` フィールド追加、`load()` で `checkin_outoftime` を既定 false で読む。
   Switch 初期値が既定オフを反映するよう `PatchPrefs.get` を 3 引数化（既定値受け取り）し、
-  `PatchPrefs.defaultOf(key)`（`checkin_outoftime` のみ false）を `PatchSettingsDialog.addRow` から使う。
+  `PatchPrefs.defaultOf(key)`（`checkin_outoftime` のみ false）を `PatchSettingsDialog` の `addSwitch` から使う。
 - サーバー影響: 送信は公式と同一（`POST v1/reservations/checkin`、ボディ `reservation_id` のみ）。
   `is_checkin_time` はサーバー提供フラグで、サーバーが checkin でも時間窓を強制していれば時間外要求は
   エラーで弾かれる（無害・無効）。成功する場合は時間外チェックインがサーバー記録に残る点に留意。
@@ -233,9 +233,9 @@
   アプリが後から黒アイコン指定をし直すので、これも毎フレーム確認して外す。
 - **クラッシュガード**: 回避処理の準備中は `dark_mode_guard=true` を同期保存し、終わったら false に戻す。
   準備中にプロセスが落ちて true が残っていたら、次回起動時にモードをオフへ戻して起動ループを防ぐ。
-- **既知の制約**: Android 9 以下は非対応（何もしない）。お知らせ詳細などの WebView の中身は Force Dark が
-  効かず白いまま（第2段階で CSS 注入予定）。暗い単色 PNG アイコンが暗背景に沈む場合は個別に
-  `View#setForceDarkAllowed(false)` で除外する。
+- **既知の制約**: Android 9 以下は非対応（何もしない）。暗い単色 PNG アイコンが暗背景に沈む場合は個別に
+  `View#setForceDarkAllowed(false)` で除外する。WebView の中身（お知らせ詳細 HTML・アプリ内ブラウザ）は
+  下記 §12 の CSS 注入で対応（既定 ON、ダークモード有効時に連動）。
 - 実装前の見た目確認: 開発者向けオプション「フォースダークをオーバーライド」+ OS ダークテーマで、
   ほぼ同じ見た目をコード無しで確認できる（公式テーマが `forceDarkAllowed` を明示していないため）。
 
@@ -381,6 +381,142 @@ val intent = Intent()
   （ユーザーが予約済みの自動送信は、ホームの取り直しをきっかけに走ることがある）。
 - ラムダ連番は版でずれ得るので、`setupObserveModelView$lambda$N(HomeFragment, MenuForDayDTO)` の形で
   `setupHomeData` を呼ぶものがちょうど 1 つでなければ FAIL。
+- **タブ指定拡張とショートカット認可**: `domico_patch_open` に `home` / `meal` / `message` / `overnight` / `menu` を渡すと
+  `PatchStartTab.requestTab(tabIndex)` で対応タブを直接開く（`checkin` / `checkin_completed` 時も `TAB_HOME` を強制選択する）。
+  認可条件は `PatchPrefs.openCheckinEnabled || PatchShortcuts.isValidShortcutIntent(ctx, intent)` とし、
+  外部アプリからの偽装を防ぎつつ §19 のランチャーショートカットは独立して動作する。
+
+## 12. WebView のダークモード対応（既定 ON・ダークモード連動）
+- 対象: `ui/NoticeDetailFragment.smali`（`displayWebViewContent`）・`ui/WebViewFragment.smali`（`setupWebView`）、
+  新規 `module/src/.../patch/PatchWebViewDark.java`。設定は `PatchPrefs.webViewDarkEnabled`（キー `webview_dark`、既定 true）。
+- **注入箇所**: それぞれの `WebView.setWebViewClient(WebViewClient)` 直前で
+  `PatchWebViewDark.wrap(webView, client)` を呼び、戻り値を渡す
+  （`invoke-static` の 4-bit 範囲・レジスタ重複・直前 `check-cast WebViewClient` を検証）。
+- **動作**:
+  - Android 10+（`PatchDarkMode` 本体と同条件）で有効化。二重反転防止のため `setForceDarkAllowed(false)` を呼び、
+    `PatchDarkTint.walk()` 側でも `WebView` を対象外にして白背景（OFF 時）の上書き競合を防ぐ。
+  - 公式 `WebViewClient` を透過ラップして全主要コールバックを委譲し、`loadUrl()` 先行の
+    `NoticeDetailFragment` 向けに取り逃し防止の `webView.post()` 適用と再アタッチ時リスナーを備える。
+  - ハイブリッド方式: 静的 `<style id="domico-patch-dark">` は最小限（`:root`, `html, body`, `a`, フォーム部品,
+    `img`/`video`/`svg`/`canvas` 保護）に留め、JS 側で計算スタイル（`getComputedStyle`）を判定して
+    「明るい無彩色背景だけ非透明の暗色 `#121212` / 固定ヘッダー・枠付き要素は `#1e1e1e`」
+    「暗い無彩色文字だけ `#e6e6e6`（赤・青などの有彩色は維持）」へ置換する（最大 2,500 要素、
+    `MutationObserver` で動的要素へ追従、OFF 時は `data-dp-bg`/`data-dp-fg` から元の値を復元）。
+  - 設定変更時は `PatchDarkMode.reapplyAll()` 先頭から 1 回だけ呼び出し、ウィンドウへアタッチ中の `WebView` に即時再適用する。
+- **既知の制限**: 特殊なインライン背景画像・外部 iframe（別オリジン）内の描画は完全には暗転しないことがある。
+
+## 13. WebView の戻る操作（既定 ON）
+- 対象: `MainActivity$setUpBackPress$1.smali`（`handleOnBackPressed`）、
+  新規 `module/src/.../patch/PatchWebViewBack.java`。設定は `PatchPrefs.webViewBackEnabled`（キー `webview_back`、既定 true）。
+- **注入箇所**: `access$deniedBackPress` の `if-eqz` 分岐先ラベル直後に `PatchWebViewBack.handleBack(this$0)` を差し込み、`true` なら `return-void`
+  （スクラッチには `access$deniedBackPress` の戻りレジスタ `res_reg` を再利用し、`res_reg` / `p0` の 4-bit 範囲を検証）。
+- **動作**:
+  - `FragmentActivity` では最前面の可視 Fragment（子 Fragment 含む）の View 配下だけを対象にし、
+    `FragmentAggregator.addFragmentAnimation` で背後に残った WebView への誤作動を防ぐ。
+  - 通常テキスト表示中のお知らせ詳細では `webViewContainer` が `GONE` のため誤作動しない。
+  - 左上の「←」ボタン（`BaseFragment.showBackButton`）も `OnBackPressedDispatcher` を通るため同様に履歴を戻る。
+  - 自動リダイレクトで同じ URL に押し戻されるページから抜けられるよう、直前の `goBack()` から 1.5 秒以内に同一 URL のままなら `false` を返して画面を閉じる。
+
+## 14. タブ切替時の更新確認間引き（既定 ON）
+- 対象: `MainActivity.smali`（`ForceUpdateDTO` 観測メソッド / `onForceUpdateEvent`）、`module/src/.../patch/PatchForceUpdate.java`（拡張）、
+  コンパイル用スタブ `module/stubs/.../event/PassUpdateEvent.java`。設定は `PatchPrefs.throttleTabUpdateCheck`（キー `throttle_tab_update`、既定 true）。
+- **注入箇所**:
+  - `MainActivity` の `ForceUpdateDTO` 観測メソッド内、通過確定パス 2 箇所（`isSendEventUpdate` 参照直前）に `PatchForceUpdate.markChecked()` を挿入。
+    通信開始前ではなく応答成功かつ通常通過確定時に記録することで、オフライン失敗時や強制更新ブロック時に誤って間引き状態になるのを防ぐ。
+  - `MainActivity.onForceUpdateEvent(ForceUpdateEvent)` の `checkNotNullParameter` 直後に `shouldThrottleEvent()` ゲートを挿入し、`true` なら `return-void`
+    （スクラッチには `checkNotNullParameter` 第 2 引数レジスタを動的抽出し、4-bit 範囲を検証）。
+- **設計理由**: `MainActivity.onResume()` 自体は `SplashFragment` の遷移トリガー（`CheckUpdateEvent`）に必須なため一切触らない。
+  `ForceUpdateEvent` 側だけを 15 分（`THROTTLE_WINDOW_MS`）間引き、スキップ時は `PassUpdateEvent(true)` を次フレームへ遅延投稿して
+  `MealAppFragment`（`openTab()` の `commit()` → `onStart()` 完了後）等の購読側互換性を保つ。
+
+## 15. 画面操作の固定待機短縮（既定 ON）
+- 対象: `ui/OvernightReportFragment$iniRecyclerView$1$2.smali`（`onInfiniteScroll`）・
+  `ui/MealAppFragment$callBackPageChange$1.smali`（`onPageSelected$lambda$*`）、
+  新規 `module/src/.../patch/PatchDelay.java`。設定は `PatchPrefs.uiDelaySkip`（キー `ui_delay_skip`、既定 true）。
+- **動作**: `Handler.postDelayed(Runnable, J)` の遅延 wide レジスタ対を `PatchDelay.overnightScrollDelay`（公式 1000ms → 50ms、直前 `smoothScrollToPosition` のレイアウト反映待ち）
+  および `PatchDelay.mealPageDelay`（公式 600ms → 100ms、アニメーション競合回避の最小猶予）で置換。
+  `Math.max(0L, Math.min(...))` により負値および公式が短くしたときに逆に遅くなる事態を防ぐ。
+
+## 16. お知らせ本文の選択コピー・リンク化（既定 ON）
+- 対象: `ui/NoticeDetailFragment.smali`（`displayContentNormal`）、
+  新規 `module/src/.../patch/PatchNoticeText.java`。設定は `PatchPrefs.noticeCopyEnabled`（キー `notice_copy`、既定 true）。
+- **注入箇所**: `CustomTextViewLink.setAutoLinkOnClickListener` 直後に
+  `PatchNoticeText.enhance(Fragment)` を `invoke-static/range {p0 .. p0}` で挿入（`p0` の直接上書き・wide スピルが無いことを事前検証）。
+- **設計上の要点**:
+  - 公式レイアウトの見出し ID は誤字のまま `tvTitile` であるため、`getIdentifier("tvTitile", "id", pkg)` で解決する。
+  - `Linkify.addLinks()` は既存スパンを消してしまうため、既存の `TouchableSpan`（URL）を残したまま `Patterns.EMAIL_ADDRESS` と電話番号正規表現（改行をまたがない区切り文字・全角ハイフン類対応、国内番号は `0[1-9]` 始まり 10〜11 桁、国際 `+` 付きは 9〜15 桁）に一致する非重複範囲へ `URLSpan`（`mailto:` / `tel:`）を直接追加する。
+  - 公式 `AppTheme.Base` の `colorAccent` が黄色（`#FFBD00`）で標準 `URLSpan` が白背景上で読みにくくなるため、`tvContent.setLinkTextColor(0xFF1976D2)` を明示する。
+  - `setTextIsSelectable(true)` は `MovementMethod` を `ArrowKeyMovementMethod` で上書きするため、その後で `SelectableLinkMovementMethod extends ArrowKeyMovementMethod` を設定する。`ACTION_UP` では先に `hadSelection` を保存して `super.onTouchEvent` で `DragState` を解放し、未選択・短タップ・移動量 `touchSlop` 未満のときだけ `ClickableSpan.onClick` を発火させる。
+  - `findClickableSpan` は `getPrimaryHorizontal(off)` で文字境界を補正し、実際の文字インデックスを含むスパンのみヒットさせる。
+  - ツールバー右端の未使用 `tvRight` に「コピー」を配置し、見出し＋本文を `ClipboardManager` へコピーする。
+- **既知の制限**: 公式 `CustomTextViewLink.setHighlightColor(int)` は常に `0`（透明）を渡す仕様のため、本文の選択範囲ハイライトは透明になる（ハンドル・コピー操作は正常に動作）。
+
+## 17. PDF の共有・外部アプリで開く・ダウンロード保存（既定 ON）
+- 対象: `ui/PDFViewFragment$init$2.smali`（`onDownloadComplete`）・`ui/EmergencyPDFFragment.smali`（`displayPDFWithPath` および `init` キャッシュ経路）、
+  新規 `module/src/.../patch/PatchPdfShare.java`、コンパイル用スタブ `module/stubs/androidx/core/content/FileProvider.java`。
+  設定は `PatchPrefs.pdfShareEnabled`（キー `pdf_share`、既定 true）。
+- **注入箇所**:
+  - `PDFViewFragment$init$2.onDownloadComplete`: `PDFViewFragment.hideLoading()` 直後に `PatchPdfShare.install(frag_reg)` を `/range` 形式で挿入。
+  - `EmergencyPDFFragment.displayPDFWithPath`: `PDFView$Configurator.load()` の存在を確認し、単一の `return-void` 直前に `PatchPdfShare.install(p0)` を `/range` 形式で挿入（`p0` 非破壊を検証）。
+  - `EmergencyPDFFragment.init`: キャッシュ表示用の単一 `PDFView$Configurator.load()` 直後に `PatchPdfShare.install(p0)` を `/range` 形式で挿入（`p0` 非破壊を検証）。
+- **FileProvider の制約回避**: 公式 `res/xml/file_paths.xml` は `<external-path name="kyoritsu_photo" path="." />` のみを許可しており、`getFilesDir()` 配下の PDF をそのまま `FileProvider.getUriForFile` に渡せない。そのため、共有・外部起動時はバックグラウンドスレッドで `getExternalCacheDir()/shared_pdf/<timestamp>_<seq>/<sanitized>.pdf` へ分離コピーして閲覧中ファイルとの上書き競合を防ぎ、1 時間超の古いファイル・サブディレクトリを掃除したうえで `ctx.getPackageName() + ".provider"` の authority から URI を発行する（`--package` デバッグビルドにも対応）。`Intent.createChooser` にも `FLAG_GRANT_READ_URI_PERMISSION` を付与する。
+- **ファイル名サニタイズ**: 最大長で切り詰めた後に先頭・末尾のドットと空白を除去し、空なら `domico_document.pdf` にフォールバックする。
+- **ダウンロード保存**: API 29+ は `MediaStore.Downloads.EXTERNAL_CONTENT_URI`（`IS_PENDING=1` → 書き込み → `IS_PENDING=0`、例外時は `delete`）、API 28 以下は `getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)` へ連番で重複回避して保存し、トーストで保存先を案内する。
+
+## 18. 既定の起動タブ・Intent タブ指定
+- 対象: `ui/MainTabHostFragment.smali`（`init`）、
+  新規 `module/src/.../patch/PatchStartTab.java`・`PatchStartTabChoiceListener.java`。
+  設定は `PatchPrefs.startTab`（int, キー `start_tab`、0..4、既定 0=ホーム）。
+- **注入箇所**: `MainTabHostFragment.init(View)` 内の単一 `iget-object ..., p0, mSelectedTab` の直前に
+  `PatchStartTab.apply(p0)` を `/range` 形式で挿入（`mSelectedTab` / `getMNoticeId` / `getMSurveyId` の存在および `p0` 非破壊を検証）。
+- **優先順位と誤上書き防止**:
+  - `WeakHashMap<Fragment, Boolean>` で初回適用済みを記録し、別画面から戻って `init` が再実行されたときにユーザーが選んだタブを上書きしない。
+  - `PatchStartTab.requestTab` によるペンディング要求（ショートカット／Intent、TTL 30 秒）が最優先。
+  - ペンディング要求が無い場合、`mSelectedTab` / `getMNoticeId()` / `getMSurveyId()` がすべて `null` の初回表示時だけ既定タブを設定する（公式プッシュ通知の遷移先を壊さない）。
+
+## 19. アプリアイコン長押しショートカット（既定 ON、Android 7.1+）
+- 対象: 新規 `module/src/.../patch/PatchShortcuts.java`、`PatchInit.java`、`PatchSettingsDialog.java`。
+  設定は `PatchPrefs.shortcutsEnabled`（キー `shortcuts_enabled`、既定 true）およびインストール固有ランダムトークン `shortcut_token`（UUID）。
+- **動作**: `PatchInit.onAppCreate` と設定トグル変更時にデーモンスレッドで `ShortcutManager` を同期し、
+  「チェックイン（`checkin`）」「食事予約（`meal`）」「メッセージ（`message`）」「外泊届（`overnight`）」の 4 件を登録する（`getApplicationContext()` のみ保持）。
+  スキーマ版とトークンが既存の動的ショートカット 4 件と一致していれば登録をスキップして起動負荷と背景レート制限消費を抑える。
+  OFF 時は `isRateLimitingActive()` より前に `removeAllDynamicShortcuts()` と `disableShortcuts()` を実行し、ピン留め済みショートカットも無効化する。
+- **アイコン生成**: スプリット依存や `StateListDrawable` 非対応を避けるため、`Canvas` で 108×108px ビットマップを描画し、API 26+ は `Icon.createWithAdaptiveBitmap`、API 25 は `Icon.createWithBitmap` で登録する。
+- **なりすまし防止**: 各 Intent へ `domico_patch_shortcut_token`（`shortcut_token`）を埋め込み、一致する場合のみ `open_checkin_intent` OFF でも受け付ける（`getOrCreateToken` は `synchronized`、献立応答時にも認可元の設定を再検証）。
+
+## 20. メッセージ下書き自動保存・ポーリング間隔調整
+- 対象: `ui/MessageDetailFragment.smali`（`initViews` / `fetchData` / `init`）、
+  新規 `module/src/.../patch/PatchMessageUx.java`・`PatchMessagePollChoiceListener.java`。
+  設定は `PatchPrefs.messageDraftEnabled`（キー `message_draft`、既定 true）および `PatchPrefs.messagePollSec`（キー `message_poll_sec`、0/60/30/15 秒、既定 0）。
+- **下書き自動保存（`message-draft`）**:
+  - `initViews()` の単一 `EditText.addTextChangedListener` 直後に `PatchMessageUx.installDraft(p0)` を `/range` 形式で挿入（`getUserCtrl()` の存在と `p0` 非破壊を検証）。
+  - 公式 `TextWatcher` 登録後に復元することで送信ボタンの有効状態も自動連動する。
+  - キーは `msg_draft_<userId>`（`getDormitoryCode()` が非空なら `msg_draft_<userId>_<dormCode>`、`id <= 0` や取得失敗時は `msg_draft_default`）。入力時は 300ms デバウンス＋`onViewDetachedFromWindow` フラッシュ（最大 10,000 文字、UTF-16 サロゲートペアを分断しない）、空白・改行のみは空扱いとして即座に削除する（機能 OFF 中に送信等で空になった場合も既存下書きを削除）。
+  - デバウンス（300ms）中にホームボタン等でバックグラウンドへ遷移した場合は `onViewDetachedFromWindow` が呼ばれないため、直近 300ms 以内の入力は保存されない前提。
+- **ポーリング間隔調整（`message-poll`）**:
+  - `MessageDetailFragment` 全メソッドから `fetchDataMessage` フィールド由来の `Handler.postDelayed(Runnable, J)` を抽出（ちょうど 2 件: `fetchData()` / `init(View)`）。200ms の UI スクロール待機等は対象外。
+  - `PatchMessageUx.pollDelayMs(long)` が `0` 時は公式値そのまま、`15/30/60` 秒時は最小 15 秒を保証しつつ `Math.min(origMs, target)` を返す（`v16+` レジスタは自動で `/range` 化）。
+
+## 21. 食堂混雑度の表示改善・詳細表示・手動/自動更新（Issue #48）
+- 対象: `ui/HomeFragment.smali`（`setupHomeData` / `displayDensity` 呼び出し箇所 / `onStart` / `onStop` / `onDestroyView`）・
+  `modelview/HomeModelView$getDensityReservation$1.smali`（`onFailure`）、
+  新規 `module/src/.../patch/PatchDensity.java`・`PatchDensityPollChoiceListener.java`、
+  スタブ `module/stubs/.../model/DensityDTO.java`（および `MenuForDayDTO.java` に `getTime` / `isBreakfast` / `isDinner` 追加）。
+  設定は `PatchPrefs.densityEnhanceEnabled`（キー `density_enhance`、既定 true）および `PatchPrefs.densityPollSec`（キー `density_poll_sec`、0/60/30 秒、既定 0）。
+- **注入箇所（`density-home` / `density-failure`）**:
+  - `setupHomeData(MenuForDayDTO)`: `getDensityReservation` 直後に `PatchDensity.onMenuUpdated(p0, p1)` を注入。
+  - `displayDensity(DensityDTO)` 呼び出し（単一箇所）: 直後に `PatchDensity.onDensityDisplayed(frag, dto)` を注入（高レジスタ時は連続検証＋`/range`）。
+  - `onStart` / `onStop` は `invoke-super` 直後、`onDestroyView` は `invoke-super` 直前にそれぞれライフサイクル通知を注入。
+  - `HomeModelView$getDensityReservation$1.onFailure(Throwable)`: 単一 `return-void` 直前に `PatchDensity.onDensityFailure(p1)` を注入（メインスレッドへ `post` して処理）。
+- **5 段階カラー＆詳細ダイアログ**:
+  - `0..24%` 空いています（`#2E9E5B`）／`25..49%` やや空き（`#4A90E2`）／`50..69%` ふつう（`#E09F1F`）／`70..84%` やや混雑（`#E86F2C`）／`85%+` 混雑（`#D93B3B`）。
+  - `tvDensity` は `WRAP_CONTENT` / `weight=0`・`singleLine` にして見切れを防ぎ、カード背景・ダイアログバーへ `disableForceDark` を適用。
+  - カードタップで詳細ダイアログ（食事枠・受付状態・最終更新時刻・自動更新状態・直近 5 件推移）を開き、「今すぐ更新」ボタンはダイアログを閉じずに再取得してリアルタイム更新する。
+- **手動・自動更新の安全制御**:
+  - 手動更新は反射で `HomeFragment.getDensityReservation(Integer)` を呼び、5 秒クールダウン＋`inFlight` 重複防止（15 秒タイムアウトで自動解除）。
+  - 自動更新は `density_enhance` ON・`density_poll_sec >= 30`・ホーム表示中（`onStart`〜`onStop` でスケジュールし発火時に `isResumed` および最前面表示を確認）・予約あり・チェックイン受付時間内のみ実行する。発火時は `data == null` や `inFlight` 競合による停止を防ぐため保険で再スケジュールし、応答到着時に正規間隔へ上書きする。
+  - 通信エラー時は `consecutiveErrors` に応じて指数バックオフ（最大 5 分）し、成功時または手動更新時にリセットする。
+  - 設定 OFF 変更時は `displayDensity` を反射で呼んで通信なしで公式 3 段階表示へ即復帰させ、`onHomeStart` のキャッシュ再適用は直近 10 分以内に限定する。
 
 ## ビルド方式: dex 差し替え（apktool 全体リビルドは使わない）
 apktool で `resources.arsc` / `AndroidManifest.xml` を再エンコードすると、一部端末（Xiaomi/HyperOS 等）が `INSTALL_FAILED_USER_RESTRICTED: Invalid apk` で弾く。そこで **外科的 dex 差し替え** に変更した。

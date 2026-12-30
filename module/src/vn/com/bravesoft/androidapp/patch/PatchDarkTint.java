@@ -170,6 +170,11 @@ final class PatchDarkTint {
         if (v.getVisibility() != View.VISIBLE) {
             return;
         }
+        // WebView は PatchWebViewDark が背景色と CSS/JS を単独管理する。
+        // ここで白い ColorDrawable を黒へ塗り替えると WebView ダーク OFF 時に崩れる。
+        if (v instanceof android.webkit.WebView) {
+            return;
+        }
         sVisited++;
         if (v instanceof ImageView) {
             handleLogo((ImageView) v);
