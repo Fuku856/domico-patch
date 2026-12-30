@@ -18,4 +18,16 @@ public final class MenuForDayDTO {
     public boolean isReserved() {
         return false;
     }
+
+    public String getTime() {
+        return null;
+    }
+
+    public boolean isBreakfast() {
+        return false;
+    }
+
+    public boolean isDinner() {
+        return false;
+    }
 }

@@ -50,6 +50,10 @@ public final class PatchPrefs {
     static final String KEY_MESSAGE_DRAFT = "message_draft";
     /** メッセージ画面の自動更新間隔 (秒: 0=標準3分, 60, 30, 15)。 */
     static final String KEY_MESSAGE_POLL_SEC = "message_poll_sec";
+    /** 食堂混雑度の詳細表示・手動更新を有効にするか。 */
+    static final String KEY_DENSITY_ENHANCE = "density_enhance";
+    /** 食堂混雑度の自動更新間隔 (秒: 0=オフ, 60, 30)。 */
+    static final String KEY_DENSITY_POLL_SEC = "density_poll_sec";
     /** カスタムテーマカラーの有効フラグ (boolean)。 */
     static final String KEY_THEME_CUSTOM_ENABLED = "theme_custom_enabled";
     /** カスタムテーマカラーの ARGB 値 (int, 0xFFRRGGBB)。 */
@@ -87,6 +91,10 @@ public final class PatchPrefs {
     public static volatile boolean messageDraftEnabled = true;
     /** メッセージ自動更新間隔（秒。0=標準3分、15/30/60）。 */
     public static volatile int messagePollSec;
+    /** 食堂混雑度の詳細表示・手動更新（既定オン）。 */
+    public static volatile boolean densityEnhanceEnabled = true;
+    /** 食堂混雑度の自動更新間隔（秒。0=オフ、30/60）。 */
+    public static volatile int densityPollSec;
     /** カスタムテーマカラーが有効か（既定オフ＝公式プリセットを使用）。 */
     public static volatile boolean customThemeEnabled;
     /** カスタムテーマカラー（不透明 ARGB、既定 #FFDD00）。プリセット復帰時も記憶保持する。 */
@@ -138,6 +146,9 @@ public final class PatchPrefs {
         messageDraftEnabled = sp.getBoolean(KEY_MESSAGE_DRAFT, defaultOf(KEY_MESSAGE_DRAFT));
         int pollSec = sp.getInt(KEY_MESSAGE_POLL_SEC, 0);
         messagePollSec = (pollSec == 15 || pollSec == 30 || pollSec == 60) ? pollSec : 0;
+        densityEnhanceEnabled = sp.getBoolean(KEY_DENSITY_ENHANCE, defaultOf(KEY_DENSITY_ENHANCE));
+        int dPoll = sp.getInt(KEY_DENSITY_POLL_SEC, 0);
+        densityPollSec = (dPoll == 30 || dPoll == 60) ? dPoll : 0;
         customThemeEnabled = sp.getBoolean(KEY_THEME_CUSTOM_ENABLED, false);
         hasSavedCustomColor = sp.contains(KEY_THEME_CUSTOM_COLOR);
         customThemeColor = 0xFF000000 | sp.getInt(KEY_THEME_CUSTOM_COLOR, 0xFFFFDD00);

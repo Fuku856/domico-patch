@@ -120,6 +120,25 @@ public final class PatchSettingsDialog {
         return row;
     }
 
+    /** 食堂混雑度の自動更新間隔の 3 択行を追加する。 */
+    private static LinearLayout addDensityPollRow(Context ctx, LinearLayout parent) {
+        TextView value = new TextView(ctx);
+        value.setTextColor(COLOR_BLACK_WOOD);
+        value.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.0f);
+        value.setPadding(dp(ctx, 8), 0, 0, 0);
+        PatchDensityPollChoiceListener listener = new PatchDensityPollChoiceListener(ctx, value);
+        listener.refreshLabel();
+
+        LinearLayout row = addRow(ctx, parent,
+                "食堂混雑度の自動更新",
+                "ホーム画面の表示中かつチェックイン受付時間内のみ、食堂の混雑状況を自動更新します。"
+                        + "通信エラー時は自動で間隔を広げます。（既定: オフ、最小 30 秒）",
+                value);
+        row.setClickable(true);
+        row.setOnClickListener(listener);
+        return row;
+    }
+
     /** ヘッダーバーの背景色・文字色を現在の実効テーマカラーに合わせる。 */
     static void applyHeaderTheme(
             Context ctx, View header, TextView back, TextView title) {
@@ -363,6 +382,30 @@ public final class PatchSettingsDialog {
                 "メッセージ入力欄の書きかけ文章をアカウントごとに自動保存し、タブ切替やアプリ再起動後に復元します（送信時に自動削除）。",
                 PatchPrefs.KEY_MESSAGE_DRAFT);
         addMessagePollRow(ctx, content);
+        LinearLayout densityEnhanceRow = addRow(ctx, content,
+                "食堂混雑度の詳細表示・手動更新",
+                "ホーム画面の混雑度バッジを％表示＋5段階カラーにし、タップで詳細・推移ダイアログ、"
+                        + "更新ボタンで手動更新できるようにします。",
+                PatchPrefs.KEY_DENSITY_ENHANCE);
+        final LinearLayout densityPollRow = addDensityPollRow(ctx, content);
+        Runnable densityPollGate = new Runnable() {
+            @Override
+            public void run() {
+                boolean enabled = PatchPrefs.densityEnhanceEnabled;
+                densityPollRow.setAlpha(enabled ? 1.0f : 0.5f);
+                densityPollRow.setClickable(enabled);
+                densityPollRow.setEnabled(enabled);
+            }
+        };
+        densityPollGate.run();
+        View densityEnhanceToggle = switchOf(densityEnhanceRow);
+        if (densityEnhanceToggle instanceof CompoundButton) {
+            ((CompoundButton) densityEnhanceToggle).setOnCheckedChangeListener(
+                    new PatchSwitchListener(ctx, PatchPrefs.KEY_DENSITY_ENHANCE, () -> {
+                        densityPollGate.run();
+                        PatchDensity.onSettingsChanged();
+                    }));
+        }
         addRow(ctx, content,
                 "Domico Menu からチェックイン画面を開く",
                 "Domico Menu などからチェックイン画面・完了画面・各タブ"
