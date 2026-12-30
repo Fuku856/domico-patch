@@ -58,6 +58,9 @@ Domico 非公式パッチ群の smali 適用スクリプト。
   25. メッセージ下書き自動保存・ポーリング間隔調整(MessageDetailFragment):
      initViews 内の addTextChangedListener 直後で PatchMessageUx.installDraft を呼び、
      fetchDataMessage の postDelayed 遅延値を PatchMessageUx.pollDelayMs で調整する。
+  26. 食堂混雑度の表示改善・詳細表示・手動/自動更新(HomeFragment / HomeModelView$getDensityReservation$1):
+     setupHomeData / displayDensity / onStart / onStop / onDestroyView と onFailure に
+     PatchDensity フックを注入する。
 
 番号は本ファイル内の節番号("# ---- patch N")で、README / docs/patch-notes.md の
 見出し番号とは独立している(各文書は機能の並びで番号を振る)。
@@ -121,6 +124,9 @@ REL_EMERGENCY_PDF = os.path.join(
 REL_MESSAGE_DETAIL = os.path.join(
     "vn", "com", "bravesoft", "androidapp", "ui", "MessageDetailFragment.smali"
 )
+REL_DENSITY_CONSUMER = os.path.join(
+    "vn", "com", "bravesoft", "androidapp", "modelview", "HomeModelView$getDensityReservation$1.smali"
+)
 
 # マーカー(冪等判定)
 M_TOAST = "# domico-patch: gated login-toast click-through"
@@ -154,6 +160,8 @@ M_PDF_SHARE_EMERGENCY_CACHED = "# domico-patch: pdf share toolbar button (emerge
 M_START_TAB = "# domico-patch: apply default start tab or shortcut tab"
 M_MESSAGE_DRAFT = "# domico-patch: message draft auto-save (gated)"
 M_MESSAGE_POLL = "# domico-patch: message polling interval (gated)"
+M_DENSITY_HOME = "# domico-patch: dining density ux (home)"
+M_DENSITY_FAILURE = "# domico-patch: dining density ux (failure)"
 
 
 def log(m):
@@ -770,7 +778,7 @@ TOVERSIONAPP_CALL = (
 )
 IFLE_RE = re.compile(r"^(\s*)if-le\s+(v\d+),\s*(v\d+),\s*(:\S+)\s*$")
 FORCEUPDATE_DTO_DESC = "Lvn/com/bravesoft/androidapp/model/ForceUpdateDTO;"
-MOVE_RESULT_RE = re.compile(r"^\s*move-result\s+(v\d+)\s*$")
+MOVE_RESULT_RE = re.compile(r"^\s*move-result\s+([vp]\d+)\s*$")
 INSN_RE = re.compile(r"^\s*([a-z][a-z0-9/-]*)\s+([vp]\d+)\b")
 # 第 1 オペランドが書き込み先にならない命令(これ以外は第 1 オペランドへ書く)。
 NON_DEST_OPCODE_PREFIXES = (
@@ -780,7 +788,7 @@ NON_DEST_OPCODE_PREFIXES = (
 
 
 def _move_result_reg(seg, start, end):
-    """seg[start+1:end] で最初に現れる `move-result vN` の vN を返す(無ければ None)。"""
+    """seg[start+1:end] で最初に現れる `move-result` の戻りレジスタを返す(無ければ None)。"""
     for idx in range(start + 1, end):
         m = MOVE_RESULT_RE.match(seg[idx])
         if m:
@@ -1526,7 +1534,6 @@ DENIED_BACK_CALL_RE = re.compile(
     r"Lvn/com/bravesoft/androidapp/MainActivity;->access\$deniedBackPress\("
     r"Lvn/com/bravesoft/androidapp/MainActivity;\)Z\s*$"
 )
-MOVE_RESULT_RE = re.compile(r"^\s*move-result\s+([vp]\d+)\s*$")
 IF_EQZ_RE = re.compile(r"^(\s*)if-eqz\s+([vp]\d+),\s*(:[A-Za-z0-9_]+)\s*$")
 
 
@@ -2214,13 +2221,8 @@ def patch_message_poll(base_dir, check_only):
 
 # ---- patch 26: dining density UX (HomeFragment / DensityConsumer) ----------
 
-REL_DENSITY_CONSUMER = os.path.join(
-    "vn", "com", "bravesoft", "androidapp", "modelview", "HomeModelView$getDensityReservation$1.smali"
-)
 PKG_DENSITY = PATCH_PKG + "PatchDensity;"
 DENSITY_DTO_DESC = "Lvn/com/bravesoft/androidapp/model/DensityDTO;"
-M_DENSITY_HOME = "# domico-patch: dining density ux (home)"
-M_DENSITY_FAILURE = "# domico-patch: dining density ux (failure)"
 
 GET_DENSITY_SIG = ".method private final getDensityReservation(Ljava/lang/Integer;)V"
 SETUP_HOME_DATA_SIG = f".method private final setupHomeData({DTO_DESC})V"

@@ -75,7 +75,10 @@ public final class PatchWebViewDark {
                     + "function lum(rgb){return 0.2126*rgb[0]+0.7152*rgb[1]+0.0722*rgb[2];}"
                     + "function chroma(rgb){return Math.max(rgb[0],rgb[1],rgb[2])-Math.min(rgb[0],rgb[1],rgb[2]);}"
                     + "function save(el,attr,prop){"
-                    + "if(!el.hasAttribute(attr))el.setAttribute(attr,el.style.getPropertyValue(prop)||'');"
+                    + "if(!el.hasAttribute(attr)){"
+                    + "el.setAttribute(attr,el.style.getPropertyValue(prop)||'');"
+                    + "el.setAttribute(attr+'-imp',el.style.getPropertyPriority(prop)||'');"
+                    + "}"
                     + "}"
                     + "function isElevated(cs){"
                     + "var pos=cs.position;"
@@ -128,9 +131,9 @@ public final class PatchWebViewDark {
                     + "var restore=function(attr,prop){"
                     + "var list=document.querySelectorAll('['+attr+']');"
                     + "for(var i=0;i<list.length;i++){"
-                    + "var el=list[i];var orig=el.getAttribute(attr);"
-                    + "if(orig)el.style.setProperty(prop,orig);else el.style.removeProperty(prop);"
-                    + "el.removeAttribute(attr);"
+                    + "var el=list[i];var orig=el.getAttribute(attr);var prio=el.getAttribute(attr+'-imp')||'';"
+                    + "if(orig)el.style.setProperty(prop,orig,prio);else el.style.removeProperty(prop);"
+                    + "el.removeAttribute(attr);el.removeAttribute(attr+'-imp');"
                     + "}"
                     + "};"
                     + "restore('data-dp-bg','background-color');"
@@ -139,10 +142,22 @@ public final class PatchWebViewDark {
                     + "if(s&&s.parentNode)s.parentNode.removeChild(s);"
                     + "}catch(e){}})();";
 
-    /** 生成済み WebView の弱参照セット。設定変更時に即時反映する。 */
+    /** 生成済み WebView の弱参照マップ（値: ダークモード適用済みフラグ）。設定変更時に即時反映する。 */
     private static final WeakHashMap<WebView, Boolean> sWebViews = new WeakHashMap<>();
 
     private PatchWebViewDark() {
+    }
+
+    private static boolean isApplied(WebView webView) {
+        synchronized (sWebViews) {
+            return Boolean.TRUE.equals(sWebViews.get(webView));
+        }
+    }
+
+    private static void markApplied(WebView webView, boolean applied) {
+        synchronized (sWebViews) {
+            sWebViews.put(webView, applied ? Boolean.TRUE : Boolean.FALSE);
+        }
     }
 
     /**
@@ -155,8 +170,14 @@ public final class PatchWebViewDark {
         }
         try {
             boolean newlyRegistered;
+            boolean previouslyApplied;
             synchronized (sWebViews) {
-                newlyRegistered = sWebViews.put(webView, Boolean.TRUE) == null;
+                Boolean prev = sWebViews.get(webView);
+                newlyRegistered = (prev == null);
+                previouslyApplied = Boolean.TRUE.equals(prev);
+                if (newlyRegistered) {
+                    sWebViews.put(webView, Boolean.FALSE);
+                }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 webView.setForceDarkAllowed(false);
@@ -176,11 +197,14 @@ public final class PatchWebViewDark {
                 });
             }
             boolean dark = isActive();
-            webView.setBackgroundColor(dark ? COLOR_DARK_BG : COLOR_LIGHT_BG);
-            // NoticeDetailFragment は loadUrl() が setWebViewClient() より先に呼ばれるため、
-            // onPageStarted を取り逃がしても適用できるよう 1 回 post しておく。
             if (dark) {
+                markApplied(webView, true);
+                webView.setBackgroundColor(COLOR_DARK_BG);
+                // NoticeDetailFragment は loadUrl() が setWebViewClient() より先に呼ばれるため、
+                // onPageStarted を取り逃がしても適用できるよう 1 回 post しておく。
                 webView.post(() -> applyTo(webView));
+            } else if (previouslyApplied) {
+                applyTo(webView, false);
             }
         } catch (Throwable t) {
             Log.w(TAG, "PatchWebViewDark.wrap failed", t);
@@ -225,9 +249,19 @@ public final class PatchWebViewDark {
         if (webView == null) {
             return;
         }
+        if (!dark && !isApplied(webView)) {
+            return;
+        }
         try {
-            webView.setBackgroundColor(dark ? COLOR_DARK_BG : COLOR_LIGHT_BG);
-            webView.evaluateJavascript(dark ? JS_INJECT_DARK : JS_REMOVE_DARK, null);
+            if (dark) {
+                markApplied(webView, true);
+                webView.setBackgroundColor(COLOR_DARK_BG);
+                webView.evaluateJavascript(JS_INJECT_DARK, null);
+            } else {
+                webView.setBackgroundColor(COLOR_LIGHT_BG);
+                webView.evaluateJavascript(JS_REMOVE_DARK, null);
+                markApplied(webView, false);
+            }
         } catch (Throwable t) {
             Log.w(TAG, "PatchWebViewDark.applyTo failed", t);
         }

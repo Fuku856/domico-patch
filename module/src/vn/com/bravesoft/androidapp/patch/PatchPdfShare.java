@@ -29,6 +29,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -141,7 +142,7 @@ public final class PatchPdfShare {
         if (raw == null || raw.isEmpty()) {
             raw = src.getName();
         }
-        if (raw.toLowerCase().endsWith(".pdf")) {
+        if (raw.toLowerCase(Locale.ROOT).endsWith(".pdf")) {
             raw = raw.substring(0, raw.length() - 4);
         }
         String sanitized = raw.replaceAll("[\\\\/:*?\"<>|\\r\\n\\t]", "_").trim();

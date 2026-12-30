@@ -18,6 +18,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.fragment.app.Fragment;
+import androidx.fragment.app.FragmentActivity;
+import androidx.fragment.app.FragmentManager;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 import java.text.SimpleDateFormat;
@@ -93,8 +95,8 @@ public final class PatchDensity {
                 cancelPoll();
                 return;
             }
-            if (!f.isResumed()) {
-                // 一時的な未 resume 中は停止せず次周期へ先送りする（onHomeStop で確実に停止）
+            if (!f.isResumed() || !isTopmostVisible(f)) {
+                // 一時的な未 resume 中や別画面が上に重なっている間は停止せず次周期へ先送りする（onHomeStop で確実に停止）
                 rescheduleAutoPoll();
                 return;
             }
@@ -640,7 +642,51 @@ public final class PatchDensity {
                 && fragment.getView() != null)) {
             return false;
         }
-        return !requireResumed || fragment.isResumed();
+        return !requireResumed || (fragment.isResumed() && isTopmostVisible(fragment));
+    }
+
+    static boolean isTopmostVisible(Fragment target) {
+        if (target == null || !target.isAdded() || !target.isVisible() || target.getView() == null) {
+            return false;
+        }
+        try {
+            FragmentActivity act = target.getActivity();
+            if (act == null) {
+                return false;
+            }
+            Fragment top = findLastVisibleFragment(act.getSupportFragmentManager());
+            if (top == null) {
+                return true;
+            }
+            return isInVisibleBranch(top, target);
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private static Fragment findLastVisibleFragment(FragmentManager fm) {
+        if (fm == null) {
+            return null;
+        }
+        List<Fragment> fragments = fm.getFragments();
+        if (fragments == null || fragments.isEmpty()) {
+            return null;
+        }
+        for (int i = fragments.size() - 1; i >= 0; i--) {
+            Fragment f = fragments.get(i);
+            if (f != null && f.isAdded() && f.isVisible() && f.getView() != null) {
+                return f;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isInVisibleBranch(Fragment current, Fragment target) {
+        if (current == target) {
+            return true;
+        }
+        Fragment child = findLastVisibleFragment(current.getChildFragmentManager());
+        return child != null && isInVisibleBranch(child, target);
     }
 
     static long computePollDelayMs() {
