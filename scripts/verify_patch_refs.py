@@ -41,13 +41,13 @@ APP_PKG = "vn/com/bravesoft/androidapp"
 PKG = APP_PKG + "/patch"
 
 # Lvn/com/bravesoft/androidapp/patch/X;->member  (member はフィールドかメソッド)
-REF_RE = re.compile(r"L(" + PKG + r"/[A-Za-z0-9_$]+);->([^\s,;]+(?:\([^)]*\)[^\s,]+|:[^\s,]+))")
+REF_RE = re.compile(r"L(" + PKG + r"/[A-Za-z0-9_$-]+);->([^\s,;]+(?:\([^)]*\)[^\s,]+|:[^\s,]+))")
 # 型としてだけ現れる参照 (new-instance / check-cast / .implements / 引数型 など)
-TYPE_RE = re.compile(r"L(" + PKG + r"/[A-Za-z0-9_$]+);")
+TYPE_RE = re.compile(r"L(" + PKG + r"/[A-Za-z0-9_$-]+);")
 
 CLASS_RE = re.compile(r"^\.class\s+.*?L([^;]+);")
-FIELD_RE = re.compile(r"^\.field\s+(?:[\w-]+\s+)*([A-Za-z0-9_$<>]+:\S+)")
-METHOD_RE = re.compile(r"^\.method\s+(?:[\w-]+\s+)*([A-Za-z0-9_$<>]+\([^)]*\)\S+)")
+FIELD_RE = re.compile(r"^\.field\s+(?:[\w-]+\s+)*([A-Za-z0-9_$<>-]+:\S+)")
+METHOD_RE = re.compile(r"^\.method\s+(?:[\w-]+\s+)*([A-Za-z0-9_$<>-]+\([^)]*\)\S+)")
 
 
 def log(m):
@@ -106,6 +106,36 @@ def collect_references(smali_files):
     return refs
 
 
+def find_missing_refs(refs, tree_defs, module_defs, module_set):
+    """未解決のパッチ参照を (cls, member, sources, reason) のリストで返す。
+
+    同一 module dex 内のクラス同士のメンバ参照は javac + d8 がコンパイル時に
+    型検証済みであり、Android SDK 親クラスから継承したメソッド呼び出し
+    (例: PatchSettingsSwitch extends CompoundButton の isChecked()) は
+    サブクラス側の smali 定義に現れないためスキップする。
+    一方、クラス自体の不在・classes4 からの参照・module dex -> classes4 の
+    クロス dex 参照は引き続き厳密に検証する。
+    """
+    defs = {}
+    for src in (tree_defs, module_defs):
+        for cls, members in src.items():
+            defs.setdefault(cls, set()).update(members)
+
+    missing = []
+    for (cls, member), sources in sorted(
+        refs.items(), key=lambda kv: (kv[0][0], kv[0][1] or "")
+    ):
+        if cls not in defs:
+            missing.append((cls, member, sources, "クラスが見つからない"))
+        elif member is not None and member not in defs[cls]:
+            if cls in module_defs and all(
+                os.path.abspath(s) in module_set for s in sources
+            ):
+                continue
+            missing.append((cls, member, sources, "メンバが見つからない"))
+    return missing
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -152,11 +182,6 @@ def main():
     module_defs = parse_definitions(module_files)
     tree_defs = parse_definitions([f for f in tree_files if patch_dir in f])
 
-    defs = {}
-    for src in (tree_defs, module_defs):
-        for cls, members in src.items():
-            defs.setdefault(cls, set()).update(members)
-
     where = {}
     for cls in module_defs:
         where[cls] = "module dex"
@@ -181,13 +206,7 @@ def main():
     )
     log(f"パッチクラスへの参照: {len(refs)} 件")
 
-    missing = []
-    # member は型だけの参照のとき None になるのでソートキーで潰す
-    for (cls, member), sources in sorted(refs.items(), key=lambda kv: (kv[0][0], kv[0][1] or "")):
-        if cls not in defs:
-            missing.append((cls, member, sources, "クラスが見つからない"))
-        elif member is not None and member not in defs[cls]:
-            missing.append((cls, member, sources, "メンバが見つからない"))
+    missing = find_missing_refs(refs, tree_defs, module_defs, module_set)
 
     # 参照されているクラスごとの所在を出す(移行状況の可視化も兼ねる)
     referenced = sorted({cls for cls, _ in refs})
