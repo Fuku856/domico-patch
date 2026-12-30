@@ -497,6 +497,26 @@ val intent = Intent()
   - `MessageDetailFragment` 全メソッドから `fetchDataMessage` フィールド由来の `Handler.postDelayed(Runnable, J)` を抽出（ちょうど 2 件: `fetchData()` / `init(View)`）。200ms の UI スクロール待機等は対象外。
   - `PatchMessageUx.pollDelayMs(long)` が `0` 時は公式値そのまま、`15/30/60` 秒時は最小 15 秒を保証しつつ `Math.min(origMs, target)` を返す（`v16+` レジスタは自動で `/range` 化）。
 
+## 21. 食堂混雑度の表示改善・詳細表示・手動/自動更新（Issue #48）
+- 対象: `ui/HomeFragment.smali`（`setupHomeData` / `displayDensity` 呼び出し箇所 / `onStart` / `onStop` / `onDestroyView`）・
+  `modelview/HomeModelView$getDensityReservation$1.smali`（`onFailure`）、
+  新規 `module/src/.../patch/PatchDensity.java`・`PatchDensityPollChoiceListener.java`、
+  スタブ `module/stubs/.../model/DensityDTO.java`（および `MenuForDayDTO.java` に `getTime` / `isBreakfast` / `isDinner` 追加）。
+  設定は `PatchPrefs.densityEnhanceEnabled`（キー `density_enhance`、既定 true）および `PatchPrefs.densityPollSec`（キー `density_poll_sec`、0/60/30 秒、既定 0）。
+- **注入箇所（`density-home` / `density-failure`）**:
+  - `setupHomeData(MenuForDayDTO)`: `getDensityReservation` 直後に `PatchDensity.onMenuUpdated(p0, p1)` を注入。
+  - `displayDensity(DensityDTO)` 呼び出し（単一箇所）: 直後に `PatchDensity.onDensityDisplayed(frag, dto)` を注入（高レジスタ時は連続検証＋`/range`）。
+  - `onStart` / `onStop` は `invoke-super` 直後、`onDestroyView` は `invoke-super` 直前にそれぞれライフサイクル通知を注入。
+  - `HomeModelView$getDensityReservation$1.onFailure(Throwable)`: 単一 `return-void` 直前に `PatchDensity.onDensityFailure(p1)` を注入（メインスレッドへ `post` して処理）。
+- **5 段階カラー＆詳細ダイアログ**:
+  - `0..24%` 空いています（`#2E9E5B`）／`25..49%` やや空き（`#4A90E2`）／`50..69%` ふつう（`#E09F1F`）／`70..84%` やや混雑（`#E86F2C`）／`85%+` 混雑（`#D93B3B`）。
+  - `tvDensity` は `WRAP_CONTENT` / `weight=0`・`singleLine` にして見切れを防ぎ、カード背景・ダイアログバーへ `disableForceDark` を適用。
+  - カードタップで詳細ダイアログ（食事枠・受付状態・最終更新時刻・自動更新状態・直近 5 件推移）を開き、「今すぐ更新」ボタンはダイアログを閉じずに再取得してリアルタイム更新する。
+- **手動・自動更新の安全制御**:
+  - 手動更新は反射で `HomeFragment.getDensityReservation(Integer)` を呼び、5 秒クールダウン＋`inFlight` 重複防止（15 秒タイムアウトで自動解除）。
+  - 自動更新は `density_enhance` ON・`density_poll_sec >= 30`・ホーム表示中（`onStart`〜`onStop` かつ `isResumed`）・予約あり・チェックイン受付時間内のみ実行する。
+  - 通信エラー時は `consecutiveErrors` に応じて指数バックオフ（最大 5 分）し、成功時または手動更新時にリセットする。
+
 ## ビルド方式: dex 差し替え（apktool 全体リビルドは使わない）
 apktool で `resources.arsc` / `AndroidManifest.xml` を再エンコードすると、一部端末（Xiaomi/HyperOS 等）が `INSTALL_FAILED_USER_RESTRICTED: Invalid apk` で弾く。そこで **外科的 dex 差し替え** に変更した。
 

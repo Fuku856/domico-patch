@@ -2212,6 +2212,229 @@ def patch_message_poll(base_dir, check_only):
     return True, True, f"adjusted {len(hits)} message polling postDelayed call(s)"
 
 
+# ---- patch 26: dining density UX (HomeFragment / DensityConsumer) ----------
+
+REL_DENSITY_CONSUMER = os.path.join(
+    "vn", "com", "bravesoft", "androidapp", "modelview", "HomeModelView$getDensityReservation$1.smali"
+)
+PKG_DENSITY = PATCH_PKG + "PatchDensity;"
+DENSITY_DTO_DESC = "Lvn/com/bravesoft/androidapp/model/DensityDTO;"
+M_DENSITY_HOME = "# domico-patch: dining density ux (home)"
+M_DENSITY_FAILURE = "# domico-patch: dining density ux (failure)"
+
+GET_DENSITY_SIG = ".method private final getDensityReservation(Ljava/lang/Integer;)V"
+SETUP_HOME_DATA_SIG = f".method private final setupHomeData({DTO_DESC})V"
+GET_DENSITY_CALL_RE = re.compile(
+    r"^(\s*)invoke-direct(?:/range)?\s*\{p0(?:,\s*|\s*\.\.\s*)[vp]\d+\},\s*"
+    r"Lvn/com/bravesoft/androidapp/ui/HomeFragment;->getDensityReservation\(Ljava/lang/Integer;\)V\s*$"
+)
+DISPLAY_DENSITY_CALL_RE = re.compile(
+    r"^(\s*)invoke-direct(?:/range)?\s*\{([vp]\d+)(?:,\s*|\s*\.\.\s*)([vp]\d+)\},\s*"
+    r"Lvn/com/bravesoft/androidapp/ui/HomeFragment;->displayDensity\("
+    + re.escape(DENSITY_DTO_DESC)
+    + r"\)V\s*$"
+)
+HOME_ONSTART_SUPER_RE = re.compile(
+    r"^(\s*)invoke-super(?:/range)?\s*\{p0(?:\s*\.\.\s*p0)?\},\s*L[^\s;]+;->onStart\(\)V\s*$"
+)
+HOME_ONSTOP_SUPER_RE = re.compile(
+    r"^(\s*)invoke-super(?:/range)?\s*\{p0(?:\s*\.\.\s*p0)?\},\s*L[^\s;]+;->onStop\(\)V\s*$"
+)
+HOME_ONDESTROYVIEW_SUPER_RE = re.compile(
+    r"^(\s*)invoke-super(?:/range)?\s*\{p0(?:\s*\.\.\s*p0)?\},\s*L[^\s;]+;->onDestroyView\(\)V\s*$"
+)
+DENSITY_RETURN_VOID_RE = re.compile(r"^(\s*)return-void\s*$")
+
+
+def _single_home_super(lines, method_sig, super_re, label):
+    start, end = method_bounds(lines, method_sig)
+    if start is None or end is None:
+        return None, f"{label} method not found"
+    hits = [
+        (k, m.group(1))
+        for k in range(start + 1, end)
+        if (m := super_re.match(lines[k]))
+    ]
+    if len(hits) != 1:
+        return None, f"expected 1 invoke-super in {label}, found {len(hits)}"
+    idx, indent = hits[0]
+    clobbered = _first_param_clobber(lines, start, idx, {"p0"})
+    if clobbered is not None:
+        return None, f"parameter {clobbered} before invoke-super in {label}"
+    return (idx, indent), None
+
+
+def patch_density_home(base_dir, check_only):
+    _root, path = find_smali_dir(base_dir, REL_HOME)
+    if not path:
+        return False, False, "HomeFragment.smali not found"
+    lines = read_lines(path)
+    if M_DENSITY_HOME in "".join(lines):
+        return True, False, "already patched - skipped"
+    if method_bounds(lines, GET_DENSITY_SIG)[0] is None:
+        return False, False, "method getDensityReservation(Integer) not found in HomeFragment"
+
+    # アンカー 1: setupHomeData 内の getDensityReservation 呼び出し直後
+    sh_start, sh_end = method_bounds(lines, SETUP_HOME_DATA_SIG)
+    if sh_start is None or sh_end is None:
+        return False, False, "HomeFragment.setupHomeData(MenuForDayDTO) not found"
+    sh_hits = [
+        (k, m.group(1))
+        for k in range(sh_start + 1, sh_end)
+        if (m := GET_DENSITY_CALL_RE.match(lines[k]))
+    ]
+    if len(sh_hits) != 1:
+        return False, False, (
+            f"expected 1 getDensityReservation call in setupHomeData, found {len(sh_hits)}"
+        )
+    sh_idx, sh_indent = sh_hits[0]
+    clobbered = _first_param_clobber(lines, sh_start, sh_idx, {"p0", "p1"})
+    if clobbered is not None:
+        return False, False, (
+            f"parameter {clobbered} before getDensityReservation in HomeFragment.setupHomeData"
+        )
+
+    # アンカー 2: HomeFragment 全体で単一の displayDensity 呼び出し直後
+    dd_hits = []
+    cur_start = None
+    for k, ln in enumerate(lines):
+        if ln.startswith(".method"):
+            cur_start = k
+        elif ln.startswith(".end method"):
+            cur_start = None
+        elif cur_start is not None:
+            m = DISPLAY_DENSITY_CALL_RE.match(ln)
+            if m:
+                locals_count = _method_locals(lines, cur_start)
+                if locals_count is None:
+                    return False, False, "register declaration missing in displayDensity caller"
+                dd_hits.append((k, m.group(1), m.group(2), m.group(3), locals_count))
+    if len(dd_hits) != 1:
+        return False, False, (
+            f"expected 1 displayDensity call in HomeFragment, found {len(dd_hits)}"
+        )
+    dd_idx, dd_indent, frag_reg, dto_reg, dd_locals = dd_hits[0]
+    frag_abs = _abs_reg(frag_reg, dd_locals)
+    dto_abs = _abs_reg(dto_reg, dd_locals)
+    if frag_abs > INVOKE_STATIC_MAX_REG or dto_abs > INVOKE_STATIC_MAX_REG:
+        if dto_abs != frag_abs + 1:
+            return False, False, (
+                f"non-contiguous displayDensity registers {frag_reg}(v{frag_abs}), "
+                f"{dto_reg}(v{dto_abs})"
+            )
+        dd_invoke = (
+            f"invoke-static/range {{{frag_reg} .. {dto_reg}}}, {PKG_DENSITY}->"
+            f"onDensityDisplayed(Landroidx/fragment/app/Fragment;{DENSITY_DTO_DESC})V"
+        )
+    else:
+        dd_invoke = (
+            f"invoke-static {{{frag_reg}, {dto_reg}}}, {PKG_DENSITY}->"
+            f"onDensityDisplayed(Landroidx/fragment/app/Fragment;{DENSITY_DTO_DESC})V"
+        )
+
+    # アンカー 3〜5: ライフサイクル（onStart / onStop / onDestroyView）
+    onstart_pos, err = _single_home_super(
+        lines, ".method public onStart()V", HOME_ONSTART_SUPER_RE, "HomeFragment.onStart"
+    )
+    if err:
+        return False, False, err
+    onstop_pos, err = _single_home_super(
+        lines, ".method public onStop()V", HOME_ONSTOP_SUPER_RE, "HomeFragment.onStop"
+    )
+    if err:
+        return False, False, err
+    ondestroy_pos, err = _single_home_super(
+        lines,
+        ".method public onDestroyView()V",
+        HOME_ONDESTROYVIEW_SUPER_RE,
+        "HomeFragment.onDestroyView",
+    )
+    if err:
+        return False, False, err
+
+    if check_only:
+        return True, False, "would inject PatchDensity hooks (5 sites) in HomeFragment [dry-run]"
+
+    edits = [
+        (
+            sh_idx + 1,
+            [
+                f"{sh_indent}{M_DENSITY_HOME}\n",
+                f"{sh_indent}invoke-static/range {{p0 .. p1}}, {PKG_DENSITY}->"
+                f"onMenuUpdated(Landroidx/fragment/app/Fragment;{DTO_DESC})V\n",
+            ],
+        ),
+        (
+            dd_idx + 1,
+            [
+                f"{dd_indent}{M_DENSITY_HOME} (display)\n",
+                f"{dd_indent}{dd_invoke}\n",
+            ],
+        ),
+        (
+            onstart_pos[0] + 1,
+            [
+                f"{onstart_pos[1]}{M_DENSITY_HOME} (onStart)\n",
+                f"{onstart_pos[1]}invoke-static/range {{p0 .. p0}}, {PKG_DENSITY}->"
+                f"onHomeStart(Landroidx/fragment/app/Fragment;)V\n",
+            ],
+        ),
+        (
+            onstop_pos[0] + 1,
+            [
+                f"{onstop_pos[1]}{M_DENSITY_HOME} (onStop)\n",
+                f"{onstop_pos[1]}invoke-static/range {{p0 .. p0}}, {PKG_DENSITY}->"
+                f"onHomeStop(Landroidx/fragment/app/Fragment;)V\n",
+            ],
+        ),
+        (
+            ondestroy_pos[0],
+            [
+                f"{ondestroy_pos[1]}{M_DENSITY_HOME} (onDestroyView)\n",
+                f"{ondestroy_pos[1]}invoke-static/range {{p0 .. p0}}, {PKG_DENSITY}->"
+                f"onHomeDestroyView(Landroidx/fragment/app/Fragment;)V\n",
+            ],
+        ),
+    ]
+    for insert_at, snippet in sorted(edits, key=lambda x: x[0], reverse=True):
+        lines[insert_at:insert_at] = snippet
+
+    write_lines(path, lines)
+    return True, True, "injected PatchDensity hooks (5 sites) in HomeFragment"
+
+
+def patch_density_failure(base_dir, check_only):
+    _root, path = find_smali_dir(base_dir, REL_DENSITY_CONSUMER)
+    if not path:
+        return False, False, "HomeModelView$getDensityReservation$1.smali not found"
+    lines = read_lines(path)
+    if M_DENSITY_FAILURE in "".join(lines):
+        return True, False, "already patched - skipped"
+    start, end = method_bounds(lines, ".method public onFailure(Ljava/lang/Throwable;)V")
+    if start is None or end is None:
+        return False, False, "onFailure(Throwable) not found in density consumer"
+    rets = [
+        (k, m.group(1))
+        for k in range(start + 1, end)
+        if (m := DENSITY_RETURN_VOID_RE.match(lines[k]))
+    ]
+    if len(rets) != 1:
+        return False, False, f"expected 1 return-void in onFailure, found {len(rets)}"
+    ret_idx, indent = rets[0]
+    clobbered = _first_param_clobber(lines, start, ret_idx, {"p1"})
+    if clobbered is not None:
+        return False, False, f"parameter {clobbered} before return-void in density onFailure"
+    if check_only:
+        return True, False, "would inject PatchDensity.onDensityFailure [dry-run]"
+    lines[ret_idx:ret_idx] = [
+        f"{indent}{M_DENSITY_FAILURE}\n",
+        f"{indent}invoke-static/range {{p1 .. p1}}, {PKG_DENSITY}->"
+        f"onDensityFailure(Ljava/lang/Throwable;)V\n",
+    ]
+    write_lines(path, lines)
+    return True, True, "injected PatchDensity.onDensityFailure"
+
+
 # ---- driver ----------------------------------------------------------------
 
 # (名前, 関数, 対象クラスの相対 smali パス)。
@@ -2249,6 +2472,8 @@ PATCHES = [
     ("start-tab", patch_start_tab, REL_TABHOST),
     ("message-draft", patch_message_draft, REL_MESSAGE_DETAIL),
     ("message-poll", patch_message_poll, REL_MESSAGE_DETAIL),
+    ("density-home", patch_density_home, REL_HOME),
+    ("density-failure", patch_density_failure, REL_DENSITY_CONSUMER),
 ]
 
 
