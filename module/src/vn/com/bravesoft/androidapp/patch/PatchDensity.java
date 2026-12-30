@@ -46,6 +46,7 @@ public final class PatchDensity {
     static final long MAX_BACKOFF_MS = 300_000L;
     static final long MANUAL_COOLDOWN_MS = 5_000L;
     static final long INFLIGHT_TIMEOUT_MS = 15_000L;
+    static final long CACHE_FRESH_MS = 10L * 60_000L;
     static final int MAX_HISTORY = 5;
 
     private static final int MATCH_PARENT = ViewGroup.LayoutParams.MATCH_PARENT;
@@ -88,17 +89,22 @@ public final class PatchDensity {
         @Override
         public void run() {
             Fragment f = homeRef != null ? homeRef.get() : null;
-            if (!canAutoPoll(f)) {
+            if (!canAutoPoll(f, false)) {
                 cancelPoll();
                 return;
             }
-            boolean requested = requestRefresh(f, false);
-            if (!requested && !inFlight) {
-                if (consecutiveErrors < 4) {
-                    consecutiveErrors++;
-                }
+            if (!f.isResumed()) {
+                // 一時的な未 resume 中は停止せず次周期へ先送りする（onHomeStop で確実に停止）
                 rescheduleAutoPoll();
+                return;
             }
+            boolean requested = requestRefresh(f, false);
+            if (!requested && !inFlight && consecutiveErrors < 4) {
+                consecutiveErrors++;
+            }
+            // data == null や inFlight 競合でコールバックが来ない場合に備え、保険で再スケジュールする。
+            // 正常/失敗コールバック到着時には正規間隔/バックオフ間隔へ上書きされる。
+            rescheduleAutoPoll();
         }
     };
 
@@ -312,7 +318,10 @@ public final class PatchDensity {
             homeRef = new WeakReference<>(fragment);
             homeStarted = true;
             setupCardUi(fragment);
-            if (PatchPrefs.densityEnhanceEnabled && lastDensity != null) {
+            if (PatchPrefs.densityEnhanceEnabled
+                    && lastDensity != null
+                    && lastUpdatedMs > 0L
+                    && (System.currentTimeMillis() - lastUpdatedMs) < CACHE_FRESH_MS) {
                 applyEnhancedBadge(fragment, lastDensity.intValue());
             }
             rescheduleAutoPoll();
@@ -352,6 +361,8 @@ public final class PatchDensity {
                         setupCardUi(f);
                         if (PatchPrefs.densityEnhanceEnabled && lastDensity != null) {
                             applyEnhancedBadge(f, lastDensity.intValue());
+                        } else if (!PatchPrefs.densityEnhanceEnabled) {
+                            restoreOfficialBadge(f);
                         }
                     } catch (Throwable t) {
                         Log.w(TAG, "density: onSettingsChanged failed", t);
@@ -409,6 +420,40 @@ public final class PatchDensity {
         }
     }
 
+    static void restoreOfficialBadge(Fragment fragment) {
+        if (fragment == null || !fragment.isAdded()) {
+            return;
+        }
+        Context ctx = fragment.getContext();
+        View root = fragment.getView();
+        if (ctx == null || root == null) {
+            return;
+        }
+        int tvId = ctx.getResources().getIdentifier("tvDensity", "id", ctx.getPackageName());
+        if (tvId != 0) {
+            View tvView = root.findViewById(tvId);
+            if (tvView instanceof TextView) {
+                ViewGroup.LayoutParams lp = tvView.getLayoutParams();
+                if (lp instanceof LinearLayout.LayoutParams) {
+                    LinearLayout.LayoutParams llp = (LinearLayout.LayoutParams) lp;
+                    llp.width = 0;
+                    llp.weight = 1.0f;
+                    tvView.setLayoutParams(llp);
+                }
+            }
+        }
+        if (lastDensity != null) {
+            try {
+                Method m = fragment.getClass().getDeclaredMethod(
+                        "displayDensity", DensityDTO.class);
+                m.setAccessible(true);
+                m.invoke(fragment, new DensityDTO(lastDensity));
+            } catch (Throwable t) {
+                Log.w(TAG, "density: restoreOfficialBadge failed", t);
+            }
+        }
+    }
+
     static void setupCardUi(final Fragment fragment) {
         if (!fragment.isAdded()) {
             return;
@@ -418,8 +463,9 @@ public final class PatchDensity {
         if (ctx == null || root == null) {
             return;
         }
-        int sectionId = ctx.getResources().getIdentifier(
-                "sectionTimeDensity", "id", ctx.getPackageName());
+        Resources res = ctx.getResources();
+        String pkg = ctx.getPackageName();
+        int sectionId = res.getIdentifier("sectionTimeDensity", "id", pkg);
         if (sectionId == 0) {
             return;
         }
@@ -429,11 +475,38 @@ public final class PatchDensity {
         }
         LinearLayout card = (LinearLayout) section;
         View existingBtn = card.findViewWithTag(TAG_REFRESH_BTN);
+        LinearLayout row = null;
+        for (int i = 0; i < card.getChildCount(); i++) {
+            View child = card.getChildAt(i);
+            if (child instanceof LinearLayout) {
+                row = (LinearLayout) child;
+                break;
+            }
+        }
+        int timeId = res.getIdentifier("tvTimeCheckIn", "id", pkg);
+        View timeView = (timeId != 0 && row != null) ? row.findViewById(timeId) : null;
+
         if (!PatchPrefs.densityEnhanceEnabled) {
             card.setOnClickListener(null);
             card.setClickable(false);
             if (existingBtn != null) {
                 existingBtn.setVisibility(View.GONE);
+            }
+            if (row != null) {
+                ViewGroup.LayoutParams rlp = row.getLayoutParams();
+                if (rlp != null) {
+                    rlp.width = WRAP_CONTENT;
+                    row.setLayoutParams(rlp);
+                }
+            }
+            if (timeView != null) {
+                ViewGroup.LayoutParams tlp = timeView.getLayoutParams();
+                if (tlp instanceof LinearLayout.LayoutParams) {
+                    LinearLayout.LayoutParams llp = (LinearLayout.LayoutParams) tlp;
+                    llp.width = WRAP_CONTENT;
+                    llp.weight = 0.0f;
+                    timeView.setLayoutParams(llp);
+                }
             }
             return;
         }
@@ -446,16 +519,28 @@ public final class PatchDensity {
             }
         });
 
-        LinearLayout row = null;
-        for (int i = 0; i < card.getChildCount(); i++) {
-            View child = card.getChildAt(i);
-            if (child instanceof LinearLayout) {
-                row = (LinearLayout) child;
-                break;
-            }
-        }
         if (row == null) {
             return;
+        }
+        // 狭幅端末・大文字設定でもバッジと ↻ ボタンが押し潰されないよう幅配分を調整する
+        if (timeView != null) {
+            ViewGroup.LayoutParams rlp = row.getLayoutParams();
+            if (rlp != null) {
+                rlp.width = MATCH_PARENT;
+                row.setLayoutParams(rlp);
+            }
+            row.setGravity(Gravity.CENTER);
+            ViewGroup.LayoutParams tlp = timeView.getLayoutParams();
+            if (tlp instanceof LinearLayout.LayoutParams) {
+                LinearLayout.LayoutParams llp = (LinearLayout.LayoutParams) tlp;
+                llp.width = 0;
+                llp.weight = 1.0f;
+                llp.gravity = Gravity.CENTER_VERTICAL;
+                timeView.setLayoutParams(llp);
+            }
+            if (timeView instanceof TextView) {
+                ((TextView) timeView).setGravity(Gravity.CENTER);
+            }
         }
         if (existingBtn != null) {
             existingBtn.setVisibility(View.VISIBLE);
@@ -471,6 +556,8 @@ public final class PatchDensity {
         TextView refreshBtn = new TextView(ctx);
         refreshBtn.setTag(TAG_REFRESH_BTN);
         refreshBtn.setText("↻");
+        refreshBtn.setSingleLine(true);
+        refreshBtn.setMinWidth(dp(ctx, 28));
         refreshBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.0f);
         refreshBtn.setTypeface(null, Typeface.BOLD);
         refreshBtn.setTextColor(0xFF232A37);
@@ -541,8 +628,8 @@ public final class PatchDensity {
         }
     }
 
-    static boolean canAutoPoll(Fragment fragment) {
-        return PatchPrefs.densityEnhanceEnabled
+    static boolean canAutoPoll(Fragment fragment, boolean requireResumed) {
+        if (!(PatchPrefs.densityEnhanceEnabled
                 && PatchPrefs.densityPollSec >= MIN_POLL_SEC
                 && homeStarted
                 && currentReserved
@@ -550,8 +637,10 @@ public final class PatchDensity {
                 && currentReservationId != null
                 && fragment != null
                 && fragment.isAdded()
-                && fragment.isResumed()
-                && fragment.getView() != null;
+                && fragment.getView() != null)) {
+            return false;
+        }
+        return !requireResumed || fragment.isResumed();
     }
 
     static long computePollDelayMs() {
@@ -567,7 +656,8 @@ public final class PatchDensity {
     static void rescheduleAutoPoll() {
         cancelPoll();
         Fragment f = homeRef != null ? homeRef.get() : null;
-        if (!canAutoPoll(f)) {
+        // onStart() 時点では isResumed() が false のため、スケジュール時は requireResumed=false にする
+        if (!canAutoPoll(f, false)) {
             return;
         }
         MAIN.postDelayed(POLL_TASK, computePollDelayMs());
@@ -674,7 +764,7 @@ public final class PatchDensity {
 
         activeDialog = dialog;
         activeHolder = new DialogHolder(badge, barFill, barRest, info, historyTitle, historyView);
-        updateActiveDialog();
+        populateDialog(ctx, activeHolder);
 
         dialog.show();
         View positive = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
@@ -695,7 +785,10 @@ public final class PatchDensity {
         if (dialog == null || h == null || !dialog.isShowing()) {
             return;
         }
-        Context ctx = dialog.getContext();
+        populateDialog(dialog.getContext(), h);
+    }
+
+    static void populateDialog(Context ctx, DialogHolder h) {
         if (lastDensity != null) {
             int pct = lastDensity.intValue();
             int level = levelOf(pct);

@@ -225,6 +225,20 @@ class PatchDensityTests(unittest.TestCase):
         self.assertIn("non-contiguous", first_nc[2])
         self.assertEqual(out_nc, non_contig)
 
+        # 非 range の invoke-direct で v16+ 連続レジスタを使う場合は invoke-static/range へ自動昇格する
+        promote = SAMPLE_HOME.replace(
+            "setupObserveModelView$lambda$7(Lvn/com/bravesoft/androidapp/ui/HomeFragment;Lvn/com/bravesoft/androidapp/model/DensityDTO;)Lkotlin/Unit;\n    .registers 3",
+            "setupObserveModelView$lambda$7(Lvn/com/bravesoft/androidapp/ui/HomeFragment;Lvn/com/bravesoft/androidapp/model/DensityDTO;)Lkotlin/Unit;\n    .registers 20",
+        ).replace(
+            "invoke-direct {p0, p1}, Lvn/com/bravesoft/androidapp/ui/HomeFragment;->displayDensity(",
+            "invoke-direct {v16, v17}, Lvn/com/bravesoft/androidapp/ui/HomeFragment;->displayDensity(",
+        )
+        first_p, _second_p, out_p = self._run(
+            patch_smali.patch_density_home, patch_smali.REL_HOME, promote
+        )
+        self.assertEqual(first_p[:2], (True, True), msg=first_p[2])
+        self.assertIn("invoke-static/range {v16 .. v17},", out_p)
+
     def test_failure_injects_and_is_idempotent(self):
         first, second, out = self._run(
             patch_smali.patch_density_failure,
@@ -259,7 +273,13 @@ class PatchDensityTests(unittest.TestCase):
         clobber_p1 = SAMPLE_CONSUMER.replace(
             "    return-void", "    const/4 p1, 0x0\n\n    return-void"
         )
-        for src in (no_method, dup_ret, clobber_p1):
+        # onFailure: .registers 4, non-static 1 arg => locals=2 (v0, v1), p0=v2, p1=v3; wide write to p0 spills into p1
+        wide_spill_p1 = SAMPLE_CONSUMER.replace(
+            ".registers 3", ".registers 4"
+        ).replace(
+            "    return-void", "    const-wide/16 p0, 0x0\n\n    return-void"
+        )
+        for src in (no_method, dup_ret, clobber_p1, wide_spill_p1):
             first, _second, out = self._run(
                 patch_smali.patch_density_failure,
                 patch_smali.REL_DENSITY_CONSUMER,

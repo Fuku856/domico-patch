@@ -514,8 +514,9 @@ val intent = Intent()
   - カードタップで詳細ダイアログ（食事枠・受付状態・最終更新時刻・自動更新状態・直近 5 件推移）を開き、「今すぐ更新」ボタンはダイアログを閉じずに再取得してリアルタイム更新する。
 - **手動・自動更新の安全制御**:
   - 手動更新は反射で `HomeFragment.getDensityReservation(Integer)` を呼び、5 秒クールダウン＋`inFlight` 重複防止（15 秒タイムアウトで自動解除）。
-  - 自動更新は `density_enhance` ON・`density_poll_sec >= 30`・ホーム表示中（`onStart`〜`onStop` かつ `isResumed`）・予約あり・チェックイン受付時間内のみ実行する。
+  - 自動更新は `density_enhance` ON・`density_poll_sec >= 30`・ホーム表示中（`onStart`〜`onStop` でスケジュールし発火時に `isResumed` 確認）・予約あり・チェックイン受付時間内のみ実行する。発火時は `data == null` や `inFlight` 競合による停止を防ぐため保険で再スケジュールし、応答到着時に正規間隔へ上書きする。
   - 通信エラー時は `consecutiveErrors` に応じて指数バックオフ（最大 5 分）し、成功時または手動更新時にリセットする。
+  - 設定 OFF 変更時は `displayDensity` を反射で呼んで通信なしで公式 3 段階表示へ即復帰させ、`onHomeStart` のキャッシュ再適用は直近 10 分以内に限定する。
 
 ## ビルド方式: dex 差し替え（apktool 全体リビルドは使わない）
 apktool で `resources.arsc` / `AndroidManifest.xml` を再エンコードすると、一部端末（Xiaomi/HyperOS 等）が `INSTALL_FAILED_USER_RESTRICTED: Invalid apk` で弾く。そこで **外科的 dex 差し替え** に変更した。
