@@ -19,6 +19,7 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -535,10 +536,12 @@ public final class PatchSettingsDialog {
             toggle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
 
             View row = addRow(title, summary, toggle);
+            describeState(row, toggle.isChecked());
             row.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     toggle.toggle();
+                    describeState(v, toggle.isChecked());
                 }
             });
             row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
@@ -550,8 +553,25 @@ public final class PatchSettingsDialog {
                     info.setCheckable(true);
                     info.setChecked(toggle.isChecked());
                 }
+
+                @Override
+                public void onInitializeAccessibilityEvent(View host, AccessibilityEvent event) {
+                    super.onInitializeAccessibilityEvent(host, event);
+                    event.setClassName(Switch.class.getName());
+                    event.setChecked(toggle.isChecked());
+                }
             });
             return row;
+        }
+
+        /**
+         * 行の状態を読み上げへ伝える。値が変わると、Android 11 以降では状態の変化も通知される。
+         * それより前は、クリックのイベントに載せた checked で伝わる。
+         */
+        private void describeState(View row, boolean checked) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                row.setStateDescription(checked ? "オン" : "オフ");
+            }
         }
 
         /** 選択行の右端に出す現在値。 */
