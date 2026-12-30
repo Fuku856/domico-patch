@@ -2,6 +2,12 @@
 
 このパッチ(domico-patch)自身のリリースノート。Conventional Commits から自動生成。
 ベースアプリ追従ビルド(`v{versionName}-patch`)とは別軸のバージョンです。
+## [0.12.1] - 2026-12-30
+
+### Bug Fixes
+
+- Verify_patch_refs が d8 合成メソッドと継承メソッドを誤検知する問題を修正
+
 ## [0.12.0] - 2026-12-30
 
 ### Bug Fixes
