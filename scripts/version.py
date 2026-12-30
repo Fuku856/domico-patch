@@ -25,7 +25,7 @@ APK を配る GitHub リリース(v{ベース版}-{N})は「公式 Domico の版
         0.6.0-dev.1 < 0.6.0-dev.2 < 0.6.0
       とセムバーのプレリリース順序が保たれ、本リリースは必ず 0.6.0 に収束する。
       「dev ビルドごとに別タグを残す」要件は版番号ではなくこの連番が担う。
-  - 表示(display): `v{X.Y.Z}[-dev.{N}+g{sha}[.dirty]][ / base v{app}]`
+  - 表示(display): `v{X.Y.Z}[-dev.{N}[+dirty]][ / base v{app}]`
   - ビルド番号(build number): Release タグ `v{ベース版}-{N}` の N。
       N = major*10000 + minor*100 + patch(0.10.0 -> 1000)。Obtainium は
       `X.Y.Z-整数` の整数部を数値比較するので、同じベース版でもパッチ版順に並ぶ。
@@ -38,7 +38,7 @@ bump はコミット本数ではなく最高レベル 1 回なので、dev->main
 
 CLI:
   python scripts/version.py                          -> 表示文字列(release)
-  python scripts/version.py --channel dev            -> dev 表示(`-dev.N+g<sha>`)
+  python scripts/version.py --channel dev            -> dev 表示(`-dev.N`)
   python scripts/version.py --app-version 1.5.4      -> ` / base v1.5.4` を付与
   python scripts/version.py --number-only            -> `X.Y.Z` のみ(タグ/CHANGELOG 用)
   python scripts/version.py --dev-seq                -> dev プレリリース連番 N のみ
@@ -236,12 +236,12 @@ def parse_version(s):
     return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
 
 
-def short_sha():
-    return (_git(["rev-parse", "--short=8", "HEAD"], default="") or "").strip() or "0000000"
-
-
 def is_dirty():
-    out = _git(["status", "--porcelain"], default="")
+    """ビルド結果に影響するコードに未コミットの変更があるか。
+
+    CI が作業フォルダ直下へ置く apkeep や download/ を拾わないよう、対象を絞る。
+    """
+    out = _git(["status", "--porcelain", "--", ":/module", ":/scripts"], default="")
     return bool((out or "").strip())
 
 
@@ -254,11 +254,11 @@ def format_version(channel="release", app_version=None):
     info = next_version()
     core = f"v{vstr(info['version'])}"
     if channel == "dev":
-        # `-dev.N` はセムバーのプレリリース識別子、`+g<sha>` はビルドメタデータ。
-        # 0.6.0-dev.2 < 0.6.0 の順序が保たれる。
-        suffix = f"-dev.{dev_seq(info['version'], info['base'])}+g{short_sha()}"
+        # `-dev.N` はセムバーのプレリリース識別子。0.6.0-dev.2 < 0.6.0 の順序が保たれる。
+        # コミットは連番ごとの Release タグからたどれるので、表示には含めない。
+        suffix = f"-dev.{dev_seq(info['version'], info['base'])}"
         if is_dirty():
-            suffix += ".dirty"
+            suffix += "+dirty"
         core += suffix
     if app_version:
         core += f" / base v{app_version}"

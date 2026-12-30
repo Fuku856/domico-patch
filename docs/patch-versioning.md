@@ -36,13 +36,13 @@ v0.3.0 / base v1.5.4
 | チャンネル | 形式 | 例 | 用途 |
 |-----------|------|----|------|
 | `release` | `v{X.Y.Z} / base v{app}` | `v0.3.0 / base v1.5.4` | 本番ビルド（`patch.yml` / `release.yml`） |
-| `dev` | `v{X.Y.Z}-dev.{N}+g{sha}[.dirty] / base v{app}` | `v0.4.0-dev.2+g7afd66a2 / base v1.5.4` | dev プレリリース（`dev-prerelease.yml`） |
+| `dev` | `v{X.Y.Z}-dev.{N}[+dirty] / base v{app}` | `v0.4.0-dev.2 / base v1.5.4` | dev プレリリース（`dev-prerelease.yml`） |
 
 - `-dev.{N}`: セムバーの**プレリリース識別子**。同じ次版に対する dev ビルドの連番。
   `0.4.0-dev.1 < 0.4.0-dev.2 < 0.4.0` という順序が成り立つ（[プレリリース部分は
   リリース版より小さい](https://semver.org/lang/ja/#spec-item-9)）。
-- `+g{sha}`: dev ビルドに短縮コミット SHA を付け、追跡可能にする（ビルドメタデータ）。
-- `.dirty`: 未コミットの変更があるローカルビルドのみ付与（CI のクリーン checkout では付かない）。
+- コミット SHA は表示に含めない。どのコミットのビルドかは、連番ごとの Release タグからたどれる。
+- `+dirty`: `module` か `scripts` に未コミットの変更があるローカルビルドのみ付与（CI のクリーン checkout では付かない）。
 - `base` はビルド時に `--app-version` で渡された公式 `versionName`。未指定なら ` / base ...` を省略。
 
 ---
